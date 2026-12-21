@@ -1,0 +1,16 @@
+{
+  "id": "ovr-translate",
+  "name": "OVR Translate",
+  "logTag": "OVR Translate",
+  "color": "#7C5CFF",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_ovrtranslate.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "基于 OpenVR 运行时的实时翻译系统"
+}

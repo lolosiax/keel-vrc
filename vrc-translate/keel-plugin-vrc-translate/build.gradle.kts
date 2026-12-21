@@ -1,0 +1,104 @@
+import moe.lolosia.keel.gradle.common.*
+import moe.lolosia.keel.gradle.plugin.KeelDataMode
+
+plugins {
+    alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.kotlinSerialization)
+    alias(libs.plugins.keelPlugin)
+}
+
+group = "moe.lolosia.ovrtranslate"
+version = "0.1.0"
+
+keel {
+    plugin {
+        keelVersion = libs.versions.keel.get()
+        target("mingwX64")
+        // keelRun / keelPackage 用 debug，保留断点与符号
+        buildType = "DEBUG"
+        resources("build/generated/pluginResources")
+        // 单 exe：把本插件的 .keel 注入预编译 launcher，产物内嵌 bundle
+        executable {
+            enabled = true
+            name = "OvrTranslate"
+            // 桌面应用：数据根落到 %LOCALAPPDATA%\ovr-translate
+            dataMode = KeelDataMode.USERDATA
+            appId = "ovr-translate"
+            // GUI 子系统，双击不弹控制台
+            console = false
+            buildType = "DEBUG"
+            compression = "zstd"
+            compressionLevel = 19
+            include("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
+            windows {
+                productName = "OVR Translate"
+                fileDescription = "OVR Translate"
+                companyName = "lolosia"
+            }
+        }
+        // keelRun 也带上 console 插件，便于开发时查看
+        runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
+    }
+}
+
+// keel-abi 静态库按 keel 版本解析；本项目自身版本是插件版本（0.1.0）
+keelAbi {
+    version = libs.versions.keel.get()
+}
+
+kotlin {
+    mingwX64 {
+        compilations.getByName("main").cinterops {
+            create("ovrtranslate") {
+                definitionFile.set(project.file("src/nativeInterop/cinterop/ovrtranslate.def"))
+                includeDirs.allHeaders(rootProject.file("native/include"))
+            }
+        }
+    }
+
+    sourceSets {
+        all {
+            languageSettings.optIn("kotlinx.cinterop.ExperimentalForeignApi")
+        }
+        commonMain.dependencies {
+            api(libs.keel.api)
+            implementation(project(":core"))
+        }
+        nativeMain.dependencies {
+            implementation(libs.kotlinx.serialization.json)
+            implementation(libs.kotlinx.coroutines.core)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 插件资源：原生 DLL、wasm 面板与 whisper 运行时
+// ---------------------------------------------------------------------------
+val copyNative by tasks.registering(Sync::class) {
+    group = "keel"
+    description = "把原生 DLL 复制进插件资源目录"
+    dependsOn(":native:nativeBuild")
+    from(rootProject.layout.projectDirectory.dir("native/build/cmake/Release")) {
+        include("ovrt_engine.dll", "ovrt_webview.dll", "WebView2Loader.dll")
+    }
+    into(layout.buildDirectory.dir("generated/pluginResources/native"))
+}
+
+val copyWeb by tasks.registering(Sync::class) {
+    group = "keel"
+    description = "把 wasm 面板产物复制进插件资源目录"
+    dependsOn(":ui:wasmJsBrowserDistribution")
+    from(rootProject.layout.projectDirectory.dir("ui/build/dist/wasmJs/productionExecutable"))
+    into(layout.buildDirectory.dir("generated/pluginResources/web"))
+}
+
+val copyWhisper by tasks.registering(Sync::class) {
+    group = "keel"
+    description = "把 whisper-cli 与依赖 DLL 复制进插件资源目录"
+    from(rootProject.layout.projectDirectory.dir("native/whisper"))
+    into(layout.buildDirectory.dir("generated/pluginResources/whisper"))
+}
+
+tasks.matching { it.name == "keelPackage" || it.name == "keelPackageRelease" }.configureEach {
+    dependsOn(copyNative, copyWeb, copyWhisper)
+}
