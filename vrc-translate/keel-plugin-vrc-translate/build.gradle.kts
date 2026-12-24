@@ -21,23 +21,25 @@ keel {
         executable {
             enabled = true
             name = "OvrTranslate"
-            // 桌面应用：数据根落到 %LOCALAPPDATA%\ovr-translate
+            // 桌面应用：数据根落到 %LOCALAPPDATA%\Keel，与其它 keel 插件共用
             dataMode = KeelDataMode.USERDATA
-            appId = "ovr-translate"
+            appId = "Keel"
             // GUI 子系统，双击不弹控制台
             console = false
             buildType = "DEBUG"
             compression = "zstd"
             compressionLevel = 19
             include("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
+            include("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
             windows {
                 productName = "OVR Translate"
                 fileDescription = "OVR Translate"
                 companyName = "lolosia"
             }
         }
-        // keelRun 也带上 console 插件，便于开发时查看
+        // keelRun 也带上 console 与通用 WebView 壳插件，便于开发时查看
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
+        runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
     }
 }
 
@@ -62,6 +64,7 @@ kotlin {
         }
         commonMain.dependencies {
             api(libs.keel.api)
+            api(libs.keel.ui)
             implementation(project(":core"))
         }
         nativeMain.dependencies {
@@ -72,24 +75,24 @@ kotlin {
 }
 
 // ---------------------------------------------------------------------------
-// 插件资源：原生 DLL、wasm 面板与 whisper 运行时
+// 插件资源：引擎 DLL、Compose 面板 wasm 与 whisper 运行时（WebView2 外壳由通用插件提供）
 // ---------------------------------------------------------------------------
 val copyNative by tasks.registering(Sync::class) {
     group = "keel"
-    description = "把原生 DLL 复制进插件资源目录"
+    description = "把原生引擎 DLL 复制进插件资源目录"
     dependsOn(":native:nativeBuild")
     from(rootProject.layout.projectDirectory.dir("native/build/cmake/Release")) {
-        include("ovrt_engine.dll", "ovrt_webview.dll", "WebView2Loader.dll")
+        include("ovrt_engine.dll")
     }
     into(layout.buildDirectory.dir("generated/pluginResources/native"))
 }
 
-val copyWeb by tasks.registering(Sync::class) {
+val copyUi by tasks.registering(Sync::class) {
     group = "keel"
-    description = "把 wasm 面板产物复制进插件资源目录"
+    description = "把 Compose 控制面板 wasm 产物复制进插件资源目录（通用 WebView 壳读取 ui/）"
     dependsOn(":ui:wasmJsBrowserDistribution")
     from(rootProject.layout.projectDirectory.dir("ui/build/dist/wasmJs/productionExecutable"))
-    into(layout.buildDirectory.dir("generated/pluginResources/web"))
+    into(layout.buildDirectory.dir("generated/pluginResources/ui"))
 }
 
 val copyWhisper by tasks.registering(Sync::class) {
@@ -99,6 +102,8 @@ val copyWhisper by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/pluginResources/whisper"))
 }
 
-tasks.matching { it.name == "keelPackage" || it.name == "keelPackageRelease" }.configureEach {
-    dependsOn(copyNative, copyWeb, copyWhisper)
+tasks.matching {
+    it.name == "keelPackage" || it.name == "keelPackageRelease" || it.name == "keelPrepareRun"
+}.configureEach {
+    dependsOn(copyNative, copyUi, copyWhisper)
 }

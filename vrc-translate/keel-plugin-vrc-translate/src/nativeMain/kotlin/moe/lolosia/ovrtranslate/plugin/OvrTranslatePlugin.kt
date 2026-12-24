@@ -1,18 +1,23 @@
 package moe.lolosia.ovrtranslate.plugin
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import moe.lolosia.keel.api.*
 import moe.lolosia.keel.api.annotation.KeelPluginMain
 import moe.lolosia.keel.api.config.*
 import moe.lolosia.keel.api.messaging.*
+import moe.lolosia.keel.ui.UiPage
+import moe.lolosia.ovrtranslate.api.TranslationUiApi
+import moe.lolosia.ovrtranslate.api.TranslationUiDispatcher
+import moe.lolosia.ovrtranslate.engine.TranslationSnapshot
+import moe.lolosia.ovrtranslate.model.EngineStatus
 import moe.lolosia.ovrtranslate.model.TranslationSettings
 
 /**
  * OVR Translate 的 keel 入口：
- * - 把 `.keel` 里的原生 DLL、wasm 面板和 whisper 运行器物化；
- * - 拉起 `ovrt_engine.dll`（采集 / ASR / 翻译 / 悬浮窗 / OSC）；
- * - 加载 `ovrt_webview.dll` 打开控制面板；
+ * - 向通用 WebView 壳登记配置页面（资源在 `ui/`）并提供 `TranslationUiApi` 分发器；
+ * - 把 `.keel` 里的原生 DLL 与 whisper 运行器物化，拉起 `ovrt_engine.dll`；
  * - 持久化配置，并在模型缺失时自动下载。
  */
 @KeelPluginMain
@@ -22,24 +27,90 @@ class OvrTranslatePlugin : Plugin {
 
     private var context: PluginContext? = null
     private var engine: EngineApi? = null
-    private var shell: WebViewShell? = null
     private var settings = TranslationSettings()
     private var nativeDir = ""
     private var whisperDir = ""
     private var segmentDir = ""
     private var modelPath = ""
 
+    private val service = object : TranslationUiApi {
+
+        override suspend fun state(): TranslationSnapshot {
+            val api = engine ?: return TranslationSnapshot(note = "引擎尚未启动")
+            val text = runCatching { api.statusJson() }.getOrNull().orEmpty()
+            val status = runCatching {
+                json.decodeFromString(EngineStatus.serializer(), text)
+            }.getOrElse { EngineStatus() }
+            return TranslationSnapshot(
+                running = status.running,
+                overlayConnected = status.overlayConnected,
+                overlayError = status.overlayError,
+                systemCapturing = status.systemCapturing,
+                micCapturing = status.micCapturing,
+                systemError = status.systemError,
+                micError = status.micError,
+                segments = status.segments,
+                translations = status.translations,
+                oscSent = status.oscSent,
+                note = status.note,
+                lastError = status.lastError,
+                history = status.history,
+            )
+        }
+
+        override suspend fun settings(): TranslationSettings = this@OvrTranslatePlugin.settings
+
+        override suspend fun saveSettings(settings: TranslationSettings) {
+            applySettings(settings)
+        }
+
+        override suspend fun start(): String {
+            val api = engine ?: return "原生引擎尚未就绪"
+            if (api.isRunning()) api.stop()
+            val code = api.start(settings, nativeDir, whisperDir, modelPath, segmentDir)
+            if (code != 0) {
+                val error = api.lastError()
+                Log.warn("启动引擎失败 code=$code message=$error")
+                api.setNote("启动引擎失败：$error")
+                return "启动引擎失败：$error"
+            }
+            api.setNote("")
+            Log.info("引擎已重新启动")
+            return ""
+        }
+
+        override suspend fun stop() {
+            val api = engine ?: return
+            api.stop()
+            api.setNote("引擎已停止")
+        }
+
+        override suspend fun openConsole(): String {
+            val ctx = context ?: return "插件尚未就绪"
+            return runCatching {
+                ctx.server.messenger.post(
+                    Message(
+                        target = "console",
+                        channel = "console",
+                        payload = "open".encodeToByteArray(),
+                    ),
+                )
+                ""
+            }.getOrElse { it.message ?: "打开终端失败" }
+        }
+    }
+
     override fun onLoad(context: PluginContext) {
         this.context = context
-        PluginBridge.attach(context.server.messenger)
+        context.ui.register(PAGE)
+        context.ui.provide(TranslationUiDispatcher(service))
     }
 
     override fun onEnable() {
         val context = this.context ?: return
-        if (engine != null || shell != null) return
+        if (engine != null) return
 
         val native = context.materialize("native")
-        val web = context.materialize("web")
         val whisper = context.materialize("whisper")
         nativeDir = native
         whisperDir = whisper
@@ -74,68 +145,30 @@ class OvrTranslatePlugin : Plugin {
         engine = engineApi
         Log.info("原生引擎已启动：segment=$segmentDir model=$modelPath")
 
-        val webShell = WebViewShell.load("$native\\ovrt_webview.dll")
-            ?: run {
-                engineApi.stop()
-                engineApi.close()
-                engine = null
-                throw IllegalStateException("加载 ovrt_webview.dll 失败（$native）")
-            }
-        val settingsJson = json.encodeToString(TranslationSettings.serializer(), settings)
-        val webCode = webShell.start(native, web, dataDir, true, settingsJson)
-        if (webCode != 0) {
-            val message = webShell.lastError()
-            webShell.close()
-            engineApi.stop()
-            engineApi.close()
-            engine = null
-            throw IllegalStateException("WebView2 启动失败 code=$webCode message=$message")
-        }
-        shell = webShell
-        Log.info("控制面板已启动")
-
         ensureModel(context, whisperDataDir, modelFile)
     }
 
     override fun onDisable() {
-        val currentShell = shell
-        shell = null
-        currentShell?.let {
-            it.stop()
-            it.close()
-        }
+        val ctx = context
+        ctx?.ui?.unprovide("translation")
+        ctx?.ui?.unregister(PAGE.id)
         val currentEngine = engine
         engine = null
-        currentEngine?.let {
-            it.stop()
-            it.close()
+        val dispatcher = ctx?.dispatchers?.io
+        if (currentEngine != null && dispatcher != null) {
+            // 停止引擎可能阻塞在 OpenVR 初始化，放到 IO 线程避免拖住 Worker 关闭；
+            // 不卸载 ovrt_engine.dll：ASR 模型下载可能仍在原生调用中，卸载会让返回代码踩空。
+            CoroutineScope(dispatcher).launch {
+                runCatching { currentEngine.stop() }
+                    .onFailure { Log.warn("停止原生引擎失败：${it.message}") }
+            }
         }
         Log.info("OVR Translate 已停止")
     }
 
-    override fun onMessage(message: Message): ByteArray? {
-        return when (message.channel) {
-            PluginBridge.CHANNEL_SETTINGS -> {
-                handleSettings(message.payload.decodeToString())
-                ByteArray(0)
-            }
-            PluginBridge.CHANNEL_COMMAND -> {
-                handleCommand(message.payload.decodeToString())
-                ByteArray(0)
-            }
-            else -> null
-        }
-    }
-
-    private fun handleSettings(text: String) {
+    private fun applySettings(next: TranslationSettings) {
         val context = this.context ?: return
-        val parsed = runCatching {
-            json.decodeFromString(TranslationSettings.serializer(), text)
-        }.getOrElse {
-            Log.warn("翻译设置解析失败：${it.message}")
-            return
-        }
-        settings = parsed
+        settings = next
         runCatching {
             context.config.write(TranslationSettings.serializer(), settings, "translate")
             context.config.save()
@@ -154,31 +187,6 @@ class OvrTranslatePlugin : Plugin {
         }
         if (modelChanged) {
             ensureModel(context, whisperDataDir, modelFile)
-        }
-    }
-
-    private fun handleCommand(text: String) {
-        val action = runCatching {
-            json.parseToJsonElement(text).jsonObject["action"]?.jsonPrimitive?.contentOrNull
-        }.getOrNull()
-        val api = engine ?: return
-        when (action) {
-            "stop" -> {
-                api.stop()
-                api.setNote("引擎已停止")
-            }
-            "start" -> {
-                if (api.isRunning()) api.stop()
-                val code = api.start(settings, nativeDir, whisperDir, modelPath, segmentDir)
-                if (code != 0) {
-                    val error = api.lastError()
-                    Log.warn("启动引擎失败 code=$code message=$error")
-                    api.setNote("启动引擎失败：$error")
-                } else {
-                    api.setNote("")
-                    Log.info("引擎已重新启动")
-                }
-            }
         }
     }
 
@@ -218,5 +226,14 @@ class OvrTranslatePlugin : Plugin {
     private fun ByteArray.toCString(): String {
         val end = indexOf(0.toByte()).let { if (it < 0) size else it }
         return copyOf(end).decodeToString()
+    }
+
+    companion object {
+        val PAGE = UiPage(
+            id = "main",
+            title = "OVR Translate",
+            order = 20,
+            entry = "index.html",
+        )
     }
 }

@@ -4,14 +4,32 @@
  * C++ 源码不在 Gradle 的源码集里，这里只负责调 CMake；
  * 产物在 native/build/cmake/Release/，由 keel-plugin-ovrtranslate 的资源同步任务取走。
  */
+import java.io.File
+
 val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
 val cmakeSource = layout.projectDirectory
 val cmakeBuild = layout.buildDirectory.dir("cmake")
 val releaseDir = cmakeBuild.map { it.dir("Release") }
 
+/** 按本机已安装的 Visual Studio 选生成器；可用 -Pnative.generator 覆盖。 */
+fun visualStudioGenerator(): String {
+    (findProperty("native.generator") as String?)?.takeIf { it.isNotBlank() }?.let { return it }
+    System.getenv("CMAKE_GENERATOR")?.takeIf { it.isNotBlank() }?.let { return it }
+    val roots = listOfNotNull(
+        System.getenv("ProgramFiles(x86)"),
+        System.getenv("ProgramFiles"),
+        "C:\\Program Files (x86)",
+        "C:\\Program Files",
+    )
+    if (roots.any { File(it, "Microsoft Visual Studio/18").isDirectory }) {
+        return "Visual Studio 18 2026"
+    }
+    return "Visual Studio 17 2022"
+}
+
 val nativeConfigure by tasks.registering(Exec::class) {
     group = "native"
-    description = "用 CMake 配置原生工程（VS2022 / x64）"
+    description = "用 CMake 配置原生工程（Visual Studio / x64）"
     onlyIf { isWindows }
     inputs.file(cmakeSource.file("CMakeLists.txt"))
     outputs.file(cmakeBuild.map { it.file("CMakeCache.txt") })
@@ -19,7 +37,7 @@ val nativeConfigure by tasks.registering(Exec::class) {
         "cmake",
         "-S", cmakeSource.asFile.absolutePath,
         "-B", cmakeBuild.get().asFile.absolutePath,
-        "-G", "Visual Studio 17 2022",
+        "-G", visualStudioGenerator(),
         "-A", "x64",
     )
 }

@@ -1,17 +1,14 @@
 package moe.lolosia.ovrtranslate.ui
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.window.ComposeViewport
 import kotlinx.browser.document
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
+import moe.lolosia.keel.ui.KeelUiClient
+import moe.lolosia.keel.ui.WasmUiTransport
+import moe.lolosia.ovrtranslate.api.TranslationUiProxy
 import moe.lolosia.ovrtranslate.engine.TranslationEngine
-import moe.lolosia.ovrtranslate.ui.bridge.Bridge
 import moe.lolosia.ovrtranslate.ui.engine.MockTranslationEngine
 import moe.lolosia.ovrtranslate.ui.engine.WasmTranslationEngine
 import moe.lolosia.ovrtranslate.ui.font.loadSystemFont
@@ -19,17 +16,26 @@ import moe.lolosia.ovrtranslate.ui.theme.OvrTranslateTheme
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
-    val engine = if (Bridge.available()) WasmTranslationEngine(Bridge()) else MockTranslationEngine()
-    ComposeViewport(document.body!!) {
-        OvrTranslateRoot(engine)
+    val transportAvailable = WasmUiTransport.available()
+    val engine: TranslationEngine = if (transportAvailable) {
+        WasmTranslationEngine(
+            TranslationUiProxy(
+                KeelUiClient(
+                    transport = WasmUiTransport(),
+                    pluginId = "ovr-translate",
+                ),
+            ),
+        )
+    } else {
+        MockTranslationEngine()
     }
-}
-
-@Composable
-private fun OvrTranslateRoot(engine: TranslationEngine) {
-    var fontFamily by remember { mutableStateOf<FontFamily?>(null) }
-    LaunchedEffect(Unit) { fontFamily = loadSystemFont() }
-    OvrTranslateTheme(fontFamily = fontFamily) {
-        App(engine)
+    MainScope().launch {
+        // 先载入字体再建 Compose 视口，避免首帧先画默认字体再闪换字体。
+        val fontFamily = if (transportAvailable) loadSystemFont() else null
+        ComposeViewport(document.body!!) {
+            OvrTranslateTheme(fontFamily = fontFamily) {
+                App(engine)
+            }
+        }
     }
 }

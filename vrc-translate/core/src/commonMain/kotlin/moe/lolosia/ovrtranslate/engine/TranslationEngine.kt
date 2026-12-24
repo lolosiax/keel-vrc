@@ -1,9 +1,11 @@
 package moe.lolosia.ovrtranslate.engine
 
+import kotlinx.serialization.Serializable
 import moe.lolosia.ovrtranslate.model.HistoryItem
 import moe.lolosia.ovrtranslate.model.TranslationSettings
 
 /** 面板需要的一份运行快照。 */
+@Serializable
 data class TranslationSnapshot(
     val running: Boolean = false,
     val overlayConnected: Boolean = false,

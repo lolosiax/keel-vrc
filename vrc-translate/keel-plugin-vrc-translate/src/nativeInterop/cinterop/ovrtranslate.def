@@ -1,1 +1,1 @@
-headers = ovrt_engine.h ovrt_webview.h
+headers = ovrt_engine.h
