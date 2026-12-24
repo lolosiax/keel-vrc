@@ -53,7 +53,7 @@ kotlin {
         compilations.getByName("main").cinterops {
             create("vrcp") {
                 definitionFile.set(project.file("src/nativeInterop/cinterop/vrcp.def"))
-                includeDirs.allHeaders(rootProject.file("native/include"))
+                includeDirs.allHeaders(rootProject.file("vrc-panel/native/include"))
             }
         }
     }
@@ -65,7 +65,7 @@ kotlin {
         commonMain.dependencies {
             api(libs.keel.api)
             api(libs.keel.ui)
-            implementation(project(":core"))
+            implementation(project(":vrc-panel:core"))
         }
         nativeMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
@@ -80,8 +80,8 @@ kotlin {
 val copyNative by tasks.registering(Sync::class) {
     group = "keel"
     description = "把原生引擎 DLL 复制进插件资源目录"
-    dependsOn(":native:nativeBuild")
-    from(rootProject.layout.projectDirectory.dir("native/build/cmake/Release")) {
+    dependsOn(":vrc-panel:native:nativeBuild")
+    from(rootProject.layout.projectDirectory.dir("vrc-panel/native/build/cmake/Release")) {
         include("vrcp_engine.dll")
     }
     into(layout.buildDirectory.dir("generated/pluginResources/native"))
@@ -90,15 +90,15 @@ val copyNative by tasks.registering(Sync::class) {
 val copyNativeUi by tasks.registering(Sync::class) {
     group = "keel"
     description = "把悬浮面板的 RML/RCSS 复制进插件资源目录（原生窗口启动时读取）"
-    from(rootProject.layout.projectDirectory.dir("native/ui"))
+    from(rootProject.layout.projectDirectory.dir("vrc-panel/native/ui"))
     into(layout.buildDirectory.dir("generated/pluginResources/native-ui"))
 }
 
 val copyUi by tasks.registering(Sync::class) {
     group = "keel"
     description = "把 Compose 控制面板 wasm 产物复制进插件资源目录（通用 WebView 壳读取 ui/）"
-    dependsOn(":ui:wasmJsBrowserDistribution")
-    from(rootProject.layout.projectDirectory.dir("ui/build/dist/wasmJs/productionExecutable"))
+    dependsOn(":vrc-panel:ui:wasmJsBrowserDistribution")
+    from(rootProject.layout.projectDirectory.dir("vrc-panel/ui/build/dist/wasmJs/productionExecutable"))
     into(layout.buildDirectory.dir("generated/pluginResources/ui"))
 }
 

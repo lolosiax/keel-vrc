@@ -1,0 +1,10 @@
+package moe.lolosia.vrcft.model
+
+import kotlinx.serialization.Serializable
+
+/** VRCFT 扩展设置；持久化在插件配置 section `vrcft`。 */
+@Serializable
+data class VrcftSettings(
+    /** 是否启用表情追踪数据转发。 */
+    val enabled: Boolean = false,
+)

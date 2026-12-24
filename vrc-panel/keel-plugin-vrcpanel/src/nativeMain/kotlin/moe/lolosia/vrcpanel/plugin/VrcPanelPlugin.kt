@@ -15,10 +15,13 @@ import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
 import moe.lolosia.keel.api.annotation.KeelPluginMain
+import moe.lolosia.keel.api.annotation.PublicApi
 import moe.lolosia.keel.api.config.read
 import moe.lolosia.keel.api.config.write
 import moe.lolosia.keel.api.messaging.Message
 import moe.lolosia.keel.ui.UiPage
+import moe.lolosia.vrcpanel.api.VrcPanelOscKind
+import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
 import moe.lolosia.vrcpanel.api.VrcPanelUiApi
 import moe.lolosia.vrcpanel.api.VrcPanelUiDispatcher
 import moe.lolosia.vrcpanel.model.LoginRequest
@@ -316,6 +319,37 @@ class VrcPanelPlugin : Plugin {
         ctx?.ui?.unprovide("vrcpanel")
         ctx?.ui?.unregister(PAGE.id)
         Log.info("VRC Panel 已停止")
+    }
+
+    /** 供扩展插件读取当前 VRChat 模型 id（最近一次 `/avatar/change`）。 */
+    @PublicApi
+    suspend fun avatarId(): String = currentAvatarId
+
+    /**
+     * 供扩展插件复用 VRC Panel 的 OSC 通道发送消息；空串表示成功。
+     *
+     * 地址以 `/` 开头按完整地址发送，否则补 `/avatar/parameters/` 前缀。
+     */
+    @PublicApi
+    suspend fun sendOscMessages(messages: List<VrcPanelOscMessage>): String {
+        val service = osc ?: return "OSC 服务尚未启动"
+        for (message in messages) {
+            val value = when (message.kind) {
+                VrcPanelOscKind.BOOL -> OscService.Value.BoolValue(message.boolValue)
+                VrcPanelOscKind.INT -> OscService.Value.IntValue(message.intValue)
+                VrcPanelOscKind.FLOAT -> OscService.Value.FloatValue(message.floatValue)
+                VrcPanelOscKind.STRING -> OscService.Value.StringValue(message.stringValue)
+            }
+            val address = if (message.address.startsWith("/")) {
+                message.address
+            } else {
+                "/avatar/parameters/${message.address}"
+            }
+            if (!service.sendMessage(address, listOf(value))) {
+                return service.lastError.ifBlank { "OSC 发送失败：$address" }
+            }
+        }
+        return ""
     }
 
     private fun applyAuthOutcome(outcome: VrcApi.Outcome): String {

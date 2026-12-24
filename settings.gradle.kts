@@ -34,9 +34,19 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "vrc-panel"
+rootProject.name = "keel-vrc"
 
-include(":core")
-include(":ui")
-include(":native")
-include(":keel-plugin-vrcpanel")
+// vrc-panel：SteamVR 悬浮面板 + VRChat 好友位置 / OSC 换装
+include(":vrc-panel:core")
+include(":vrc-panel:ui")
+include(":vrc-panel:native")
+include(":vrc-panel:keel-plugin-vrcpanel")
+// @PublicApi 契约工件：由 keel-plugin-vrcpanel 的 KSP 生成并同步到 api 子工程；
+// 同仓扩展插件直接依赖该工程，外部插件仍可经 publishToMavenLocal 消费 Maven 坐标
+include(":vrc-panel:vrc-panel-api")
+project(":vrc-panel:vrc-panel-api").projectDir = file("vrc-panel/keel-plugin-vrcpanel/api")
+
+// vrc-vrcft：vrc-panel 的扩展插件（VRCFT 接入）
+include(":vrc-vrcft:core")
+include(":vrc-vrcft:ui")
+include(":vrc-vrcft:keel-plugin-vrc-vrcft")

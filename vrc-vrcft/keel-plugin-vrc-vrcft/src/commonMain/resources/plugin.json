@@ -1,0 +1,16 @@
+{
+  "id": "vrc-vrcft",
+  "name": "VRC VRCFT",
+  "logTag": "VRC VRCFT",
+  "color": "#B388FF",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_vrc_vrcft.dll"
+  },
+  "resources": "resources/",
+  "requires": ["vrc-panel"],
+  "authors": ["lolosia"],
+  "description": "VRC Panel 扩展：接入 VRCFT 表情追踪并复用 VRC Panel 的 OSC 与模型状态"
+}

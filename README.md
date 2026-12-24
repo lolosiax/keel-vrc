@@ -1,73 +1,51 @@
-# VRC Panel
+# keel-vrc
 
-SteamVR 悬浮面板 + 桌面配置面板：在 VR 内批量查看 VRChat 好友位置与房间、一键加入/邀请，并通过 OSC 管理模型与服装预设，补足 VRChat 自带好友面板与 Action Menu 的低效体验。
+与 VRChat / SteamVR 相关的 [Keel](https://gitee.com/lolosia/keel) 插件系列仓库：一个 Gradle 构建、统一版本与发布流程，按插件分组存放。
 
-> 当前状态：M0–M3 已实现（登录/2FA、Pipeline 实时事件、好友位置、OSC 预设）；OpenVR 悬浮窗（SteamVR Dashboard + HMD 跟随）已实现并完成渲染验证，实机交互与手腕悬浮/全局快捷键仍待完善。需求与方案见 [doc/需求文档.md](doc/需求文档.md)，当前进度与踩坑见 [doc/项目记忆.md](doc/项目记忆.md)。
+## 插件
 
-## 功能（规划）
-
-- **好友位置面板**：按实例聚合在线好友，显示世界缩略图、实例类型/地区/人数，支持筛选、搜索、展开房内好友。
-- **完整 VR 入口**：SteamVR Dashboard（Add-ons）、HMD 悬浮、手腕悬浮、全局手柄快捷键，共用同一面板与状态机。
-- **加入与邀请**：公开房走 `vrchat://launch` 深链直连；无权限时自动降级为 self-invite / 请求邀请 / 发送邀请。
-- **模型与换装预设**：枚举自己的与收藏的模型，读取模型 OSC 参数配置，管理“参数 → 值”预设并一键下发；切换模型后自动重放预设。
-- **桌面配置面板**：VRChat 账号登录与两步验证、好友筛选、模型与预设标注、悬浮窗布局、OSC 与运行状态。
-- **数据来源**：插件自建 VRChat API 登录 + Pipeline WebSocket 实时事件 + 日志监听 + OSC / OSCQuery；VRCX 的 SQLite 缓存仅作可选只读增强，VRCX 不存在也能正常运行。
-
-## 架构
-
-| 模块 | 作用 |
-| --- | --- |
-| `core` | 共享模型 DTO、`VrcPanelPort` 端口、`@UiApi("vrcpanel")` 契约（纯 KMP） |
-| `ui` | Compose wasmJs 控制面板（经通用 WebView2 壳加载） |
-| `native` | `vrcp_engine.dll`：OpenVR 悬浮窗管理、RmlUi(D3D11 离屏) 渲染、VR 指针/手柄输入（C ABI） |
-| `keel-plugin-vrcpanel` | 唯一插件入口：VRChat API / Pipeline / 日志 / OSC / 预设与缓存存储 / 资源打包 |
-| `doc` | 需求文档、项目记忆 |
+| 目录 | 插件 id | 说明 |
+| --- | --- | --- |
+| `vrc-panel/` | `vrc-panel` | SteamVR 悬浮面板 + 桌面配置面板：VRChat 好友位置、一键加入/邀请、模型 OSC 换装预设、OpenVR 径向轮盘；通过 `@PublicApi` 提供 `vrc-panel-api` 契约 |
+| `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 的扩展插件：接入 VRCFT 表情追踪，复用 VRC Panel 的 OSC 通道与当前模型状态（`requires = ["vrc-panel"]`） |
 
 ## 环境要求
 
-- Windows + JDK 21
-- Visual Studio（C++ 桌面工作负载，含 CMake）与 WebView2 Runtime
-- SteamVR（Overlay 与真实功能验证）
-- keel 工件已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行过 `publishAllToMavenLocal`）
+JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel` 的原生模块另需 Visual Studio（C++ 桌面负载）+ CMake；`vrc-vrcft` 当前纯 Kotlin。Keel `0.3.0-SNAPSHOT` 需已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行 `publishAllToMavenLocal`）。
 
 ## 构建与运行
 
+从仓库根执行：
+
 ```powershell
-# 快速编译
-.\gradlew.bat :core:compileKotlinMetadata :ui:compileKotlinWasmJs
+# 编译两个插件的面板与共享模块
+.\gradlew.bat :vrc-panel:core:compileKotlinMetadata :vrc-panel:ui:compileKotlinWasmJs
+.\gradlew.bat :vrc-vrcft:core:compileKotlinMetadata :vrc-vrcft:ui:compileKotlinWasmJs
 
-# 原生 DLL
-.\gradlew.bat :native:nativeBuild
+# 原生引擎（vrc-panel）
+.\gradlew.bat :vrc-panel:native:nativeBuild
 
-# 打包插件 / 开发启动 / 单 exe
-.\gradlew.bat :keel-plugin-vrcpanel:keelPackage
-.\gradlew.bat :keel-plugin-vrcpanel:keelRun "-Pkeel.run.serveMs=8000" "-Pkeel.run.port=off"
-.\gradlew.bat :keel-plugin-vrcpanel:keelExecutableMingwX64
+# 打包插件（产物在各模块 build/keel/*.keel）
+.\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelPackage
+.\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelPackage
+
+# 开发启动（vrc-vrcft 会联动加载并先打包 vrc-panel）
+.\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
+.\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 ```
-
-- 插件包产物：`keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel`
-- 单 exe 产物：`keel-plugin-vrcpanel/build/keel/mingwX64/VrcPanel.exe`
-- 本机 `cmake` 不在 PATH 时，`native/build.gradle.kts` 会自动回退到 Visual Studio 自带 CMake，也可用 `-Pnative.cmake=...` 指定。
 
 ## 使用
 
-- 启动后在桌面控制面板登录 VRChat（含两步验证），会话 Cookie 经 DPAPI 加密保存，下次启动自动恢复。
-- 显示模式（控制面板「显示与 OSC 设置」）：
-  - **SteamVR 悬浮窗（OpenVR）**：在 SteamVR Dashboard → Add-ons → VRC Panel 打开可交互面板（不自动弹出 Dashboard）；HMD 跟随悬浮窗可单独开关（偏移/距离/缩放/不透明度可调）；SteamVR 未启动或头显未连接时自动回退桌面预览窗口。
-  - **桌面预览窗口**：无 VR / 不开游戏时用同一套 RmlUi 面板调试。
-- 悬浮面板分「好友位置 / 换装预设 / 保存当前穿着」三页；点击「加入」走 `vrchat://launch` 深链，失败自动降级 self-invite；「求邀」调用 requestInvite。
-- **左 X 径向轮盘（OpenVR）**：默认绑定左 X，按住时在 HMD 前方 0.62m 显示 8 向轮盘；左手柄相对按下点移动选择扇区（中心 6cm 死区无动作），松手执行、死区取消。扇区：右=静音/解除（OSC `/input/Voice` 脉冲）、右上/左上/左下=当前模型预设 1/2/3、上=保存当前穿着、左=刷新好友、下=换装预设页、右下=好友位置页。SteamVR 不支持 Overlay 拦截发给 VRChat 的按键：**需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 中解绑左 X 的静音**，否则按 X 会同时触发 VRChat 静音；VRC Panel 的绑定可在同一界面调整，或在控制面板关闭「启用左 X 径向轮盘」。
-- 使用 OSC 功能（参数回显、保存当前穿着、自动重放）前需在 VRChat 内开启 OSC（Action Menu → Options → OSC → Enabled，或启动参数 `--osc=9000:9001`）；9001 端口若被其他 OSC 工具占用会提示绑定失败（发送 9000 不受影响）。
+- 单 exe：`vrc-panel` 可打 `VrcPanel.exe`，数据根为 `%LOCALAPPDATA%\Keel`。
+- 加载器目录模式：把需要的 `.keel` 放入 `plugins/`（`keel-plugin-webview` / `keel-plugin-console` 为通用依赖），用 `Keel.exe --plugins plugins` 启动；`vrc-vrcft` 需与 `vrc-panel` 同时存在。
+- 控制面板由通用 WebView 壳统一展示，页面标题 `VRC Panel` 与 `VRC VRCFT`。
 
-## 已知限制
+## 文档
 
-- OpenVR 悬浮窗目前只有 Dashboard 入口可交互（激光指针）；HMD 跟随悬浮窗为只读展示；手腕悬浮与更多全局手柄快捷键尚未实现（目前仅左 X 径向轮盘）。
-- 换装预设只有「保存当前穿着 / 应用 / 删除」，参数语义标注、排序、重命名未做；OSCQuery 未实现。
-- 不修改 VRChat 游戏进程，不使用游戏内存；仅使用官方 API、OSC、日志与 OpenVR。
-- 仅支持 Windows + SteamVR。
+- 系列规范：[AGENTS.md](AGENTS.md)
+- 项目记忆：[doc/项目记忆.md](doc/项目记忆.md)
+- 插件说明：[vrc-panel/README.md](vrc-panel/README.md)、[vrc-vrcft/README.md](vrc-vrcft/README.md)
 
-## 参考
+## 第三方说明
 
-- [VRChat API OpenAPI 规范](https://github.com/vrchatapi/specification)
-- [VRChat OSC 模型参数文档](https://docs.vrczh.org/docs.vrchat.com/docs/osc-avatar-parameters)
-- [VRCX](https://github.com/vrcx-team/VRCX)
+- VRCFT 作为外部运行时依赖，不拷贝上游源码；服务端协议适配在本仓 Kotlin 代码中实现。详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
