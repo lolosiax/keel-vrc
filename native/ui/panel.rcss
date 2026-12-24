@@ -1,0 +1,348 @@
+/* VRC Panel 悬浮面板主题：深色底 + 青绿主色，字号按 VR 可读性放大。
+   RmlUi 不带默认样式表，滚动条与按钮的盒模型都要显式写出来。 */
+
+body
+{
+	position: absolute;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: 100%;
+	margin: 0;
+	padding: 0;
+	font-family: vrcpanel-ui;
+	font-size: 16dp;
+	color: #E8ECF2;
+	background-color: #10141C;
+}
+
+.shell
+{
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	box-sizing: border-box;
+	padding: 24dp 28dp 16dp 28dp;
+	background-color: #10141C;
+}
+
+.header
+{
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-bottom: 16dp;
+}
+
+.title-block
+{
+	flex: 1;
+	display: block;
+}
+
+.title
+{
+	display: block;
+	font-size: 28dp;
+	color: #F5F7FA;
+}
+
+.subtitle
+{
+	display: block;
+	margin-top: 4dp;
+	font-size: 13dp;
+	color: #8C97A8;
+}
+
+.account
+{
+	display: inline-block;
+	padding: 6dp 14dp;
+	border-radius: 999dp;
+	background-color: #1B2A2A;
+	border: 1dp #2C4A48;
+	color: #7FD8CF;
+	font-size: 14dp;
+}
+
+.tabs
+{
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-bottom: 12dp;
+}
+
+button.tab
+{
+	background-color: #171D28;
+	color: #B9C6D8;
+	border: 1dp #2E3A4C;
+	line-height: 32dp;
+	height: 34dp;
+	margin-right: 8dp;
+}
+
+button.tab:hover
+{
+	background-color: #232C3B;
+}
+
+button.tab.accent
+{
+	background-color: #1F3B37;
+	border: 1dp #2C5E57;
+	color: #9CE6DC;
+}
+
+button.tab.accent:hover
+{
+	background-color: #284C46;
+}
+
+.toolbar
+{
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	box-sizing: border-box;
+	background-color: #171D28;
+	border: 1dp #242C3B;
+	border-radius: 12dp;
+	padding: 10dp 14dp;
+	margin-bottom: 12dp;
+}
+
+.status
+{
+	flex: 1;
+	font-size: 15dp;
+	color: #DCE3EE;
+}
+
+.summary
+{
+	font-size: 13dp;
+	color: #7FD8CF;
+	margin-right: 14dp;
+}
+
+button
+{
+	display: inline-block;
+	box-sizing: border-box;
+	height: 34dp;
+	padding: 0 16dp;
+	border-radius: 8dp;
+	border: 0;
+	font-family: vrcpanel-ui;
+	font-size: 14dp;
+	text-align: center;
+	line-height: 34dp;
+	cursor: pointer;
+}
+
+button.refresh
+{
+	background-color: #24384A;
+	color: #BFE3FF;
+}
+
+button.refresh:hover
+{
+	background-color: #2F4B63;
+}
+
+button.refresh:active
+{
+	background-color: #1B2A38;
+}
+
+button.primary
+{
+	background-color: #2FA89C;
+	color: #F8F8FA;
+}
+
+button.primary:hover
+{
+	background-color: #3CC2B4;
+}
+
+button.primary:active
+{
+	background-color: #237F76;
+}
+
+button.secondary
+{
+	background-color: #171D28;
+	color: #B9C6D8;
+	border: 1dp #3A4658;
+	line-height: 32dp;
+}
+
+button.secondary:hover
+{
+	background-color: #232C3B;
+}
+
+button.secondary:active
+{
+	background-color: #121821;
+}
+
+.notice
+{
+	display: block;
+	box-sizing: border-box;
+	margin-bottom: 12dp;
+	padding: 10dp 14dp;
+	border-radius: 10dp;
+	background-color: #3A2A1A;
+	border: 1dp #6B4A22;
+	color: #FFD9A0;
+	font-size: 14dp;
+}
+
+.list
+{
+	display: block;
+	flex: 1;
+	overflow-y: auto;
+	padding-right: 4dp;
+}
+
+.row
+{
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	box-sizing: border-box;
+	background-color: #171D28;
+	border: 1dp #252E3E;
+	border-radius: 12dp;
+	padding: 14dp 16dp;
+	margin-bottom: 10dp;
+}
+
+.row-main
+{
+	flex: 1;
+	display: block;
+}
+
+.row-title
+{
+	display: block;
+	font-size: 18dp;
+	color: #F2F5FA;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.row-meta
+{
+	display: block;
+	margin-top: 4dp;
+	font-size: 13dp;
+	color: #9BB0C8;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.row-friends
+{
+	display: block;
+	margin-top: 4dp;
+	font-size: 13dp;
+	color: #C6D0DD;
+	white-space: normal;
+}
+
+.row-actions
+{
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	margin-left: 16dp;
+}
+
+.row-actions button
+{
+	margin-left: 8dp;
+}
+
+.empty
+{
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	align-items: center;
+	justify-content: center;
+}
+
+.empty-title
+{
+	display: block;
+	font-size: 20dp;
+	color: #DCE3EE;
+	margin-bottom: 8dp;
+}
+
+.empty-desc
+{
+	display: block;
+	font-size: 14dp;
+	color: #7E8B9E;
+	text-align: center;
+}
+
+.footer
+{
+	display: block;
+	margin-top: 10dp;
+	font-size: 12dp;
+	color: #5E6B7E;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* RmlUi 滚动条是真实元素；不写宽度会吃掉几乎整个面板宽度 */
+scrollbarvertical
+{
+	width: 8dp;
+	margin-left: 4dp;
+	background-color: #10141C;
+}
+
+scrollbarvertical slidertrack
+{
+	background-color: #1B2230;
+	border-radius: 4dp;
+}
+
+scrollbarvertical sliderbar
+{
+	min-height: 32dp;
+	background-color: #3A4658;
+	border-radius: 4dp;
+}
+
+scrollbarvertical sliderbar:hover
+{
+	background-color: #4B5A70;
+}
+
+sliderarrowdec,
+sliderarrowinc
+{
+	display: none;
+}

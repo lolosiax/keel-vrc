@@ -1,0 +1,16 @@
+{
+  "id": "vrc-panel",
+  "name": "VRC Panel",
+  "logTag": "VRC Panel",
+  "color": "#4FC3B8",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_vrcpanel.dll"
+  },
+  "resources": "resources/",
+  "requires": [],
+  "authors": ["lolosia"],
+  "description": "VRChat 好友位置悬浮面板与 OSC 模型换装预设"
+}

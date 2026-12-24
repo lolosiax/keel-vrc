@@ -1,0 +1,57 @@
+<rml>
+<head>
+	<title>VRC Panel</title>
+	<!--STYLE-->
+</head>
+<body data-model="main">
+	<div class="shell">
+		<div class="header">
+			<div class="title-block">
+				<div class="title">VRC Panel</div>
+				<div class="subtitle">好友位置面板 · 桌面预览窗口（临时替代 OpenVR 悬浮窗）</div>
+			</div>
+			<div class="account">{{ account }}</div>
+		</div>
+
+		<div class="tabs">
+			<button class="tab" data-event-click="action('show-friends')">好友位置</button>
+			<button class="tab" data-event-click="action('show-outfits')">换装预设</button>
+			<button class="tab accent" data-event-click="action('save-preset')">保存当前穿着</button>
+		</div>
+
+		<div class="toolbar">
+			<div class="status">{{ status }}</div>
+			<div class="summary">{{ summary }}</div>
+			<button class="refresh" data-event-click="action('refresh')">刷新</button>
+		</div>
+
+		<div class="notice" data-if="hasNotice">{{ notice }}</div>
+
+		<div class="list" data-if="hasRows">
+			<div class="row" data-for="row : instances">
+				<div class="row-main">
+					<div class="row-title">{{ row.title }}</div>
+					<div class="row-meta">{{ row.meta }}</div>
+					<div class="row-friends">{{ row.friends }}</div>
+				</div>
+				<div class="row-actions">
+					<button class="primary" data-event-click="action(row.primary_action, row.key)">{{ row.primary_label }}</button>
+					<button class="secondary" data-event-click="action(row.secondary_action, row.secondary_arg)">{{ row.secondary_label }}</button>
+				</div>
+			</div>
+		</div>
+
+		<div class="empty" data-if="loading">
+			<div class="empty-title">正在加载好友位置…</div>
+			<div class="empty-desc">首次拉取 700+ 好友会按 VRChat API 限流分页进行，请稍候。</div>
+		</div>
+
+		<div class="empty" data-if="empty && !loading">
+			<div class="empty-title">{{ emptyTitle }}</div>
+			<div class="empty-desc">{{ emptyDesc }}</div>
+		</div>
+
+		<div class="footer">{{ footer }}</div>
+	</div>
+</body>
+</rml>

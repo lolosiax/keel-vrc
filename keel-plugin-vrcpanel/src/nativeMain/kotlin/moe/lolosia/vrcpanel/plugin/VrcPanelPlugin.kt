@@ -1,0 +1,737 @@
+package moe.lolosia.vrcpanel.plugin
+
+import kotlin.concurrent.Volatile
+import kotlinx.cinterop.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import moe.lolosia.keel.api.Log
+import moe.lolosia.keel.api.Plugin
+import moe.lolosia.keel.api.PluginContext
+import moe.lolosia.keel.api.annotation.KeelPluginMain
+import moe.lolosia.keel.api.config.read
+import moe.lolosia.keel.api.config.write
+import moe.lolosia.keel.api.messaging.Message
+import moe.lolosia.keel.ui.UiPage
+import moe.lolosia.vrcpanel.api.VrcPanelUiApi
+import moe.lolosia.vrcpanel.api.VrcPanelUiDispatcher
+import moe.lolosia.vrcpanel.model.LoginRequest
+import moe.lolosia.vrcpanel.model.OutfitStateDto
+import moe.lolosia.vrcpanel.model.PresetRef
+import moe.lolosia.vrcpanel.model.SavePresetRequest
+import moe.lolosia.vrcpanel.model.TwoFactorRequest
+import moe.lolosia.vrcpanel.model.VrcPanelSettings
+import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import platform.posix.getenv
+import platform.windows.SW_SHOWNORMAL
+import platform.windows.ShellExecuteW
+
+/**
+ * VRC Panel 的 keel 入口：
+ * - 登记控制面板页面并提供 `VrcPanelUiApi`；
+ * - 加载 `vrcp_engine.dll` 打开桌面预览窗口（临时替代 OpenVR），把好友位置推给 RmlUi；
+ * - 维护 VRChat 会话（DPAPI 保存 Cookie）、在线好友位置缓存、Pipeline 实时事件与 OSC 收发。
+ */
+@KeelPluginMain
+class VrcPanelPlugin : Plugin {
+
+    private data class NativeAction(val action: String, val arg: String)
+
+    private var context: PluginContext? = null
+    private var settings = VrcPanelSettings()
+    private var engine: EngineApi? = null
+    private var engineDllPath = ""
+    private var dataDir = ""
+    private var uiDir = ""
+
+    private var api: VrcApi? = null
+    private var sessionStore: SessionStore? = null
+    private var friendService: FriendService? = null
+    private var outfitService: OutfitService? = null
+    private var pipeline: PipelineClient? = null
+    private var osc: OscService? = null
+
+    @Volatile
+    private var loggedIn = false
+    @Volatile
+    private var accountId = ""
+    @Volatile
+    private var accountName = ""
+    @Volatile
+    private var pendingTwoFactor = false
+    @Volatile
+    private var twoFactorMethods: List<String> = emptyList()
+    @Volatile
+    private var note = ""
+    @Volatile
+    private var lastError = ""
+    @Volatile
+    private var noticeText = ""
+    @Volatile
+    private var overlayError = ""
+    @Volatile
+    private var sessionSaved = false
+    @Volatile
+    private var apiReachable = false
+    @Volatile
+    private var oscNote = ""
+    @Volatile
+    private var oscParamCount = -1
+    @Volatile
+    private var currentAvatarId = ""
+    @Volatile
+    private var page = "friends"
+
+    private val nativeActions = Channel<NativeAction>(Channel.UNLIMITED)
+    private val uiMutex = Mutex()
+    private val refreshMutex = Mutex()
+    private var uiSyncJob: Job? = null
+    private var actionJob: Job? = null
+
+    private val service = object : VrcPanelUiApi {
+
+        override suspend fun state(): VrcPanelSnapshot = VrcPanelSnapshot(
+            running = true,
+            overlayConnected = engine?.isRunning() == true,
+            overlayError = overlayError,
+            oscConnected = osc?.listening == true,
+            friendsOnline = friendService?.onlineCount() ?: 0,
+            note = note,
+            lastError = lastError.ifBlank { friendService?.lastError.orEmpty() },
+            displayMode = settings.displayMode,
+            loggedIn = loggedIn,
+            accountId = accountId,
+            accountName = accountName,
+            pendingTwoFactor = pendingTwoFactor,
+            twoFactorMethods = twoFactorMethods,
+            pipelineConnected = pipeline?.connected == true,
+            instanceCount = friendService?.instanceCount ?: 0,
+            oscNote = oscNote.ifBlank { buildOscNote() },
+            sessionSaved = sessionSaved,
+        )
+
+        override suspend fun settings(): VrcPanelSettings = this@VrcPanelPlugin.settings
+
+        override suspend fun saveSettings(settings: VrcPanelSettings) {
+            val previous = this@VrcPanelPlugin.settings
+            applySettings(settings)
+            val engineChanged = previous.displayMode != settings.displayMode ||
+                previous.windowWidth != settings.windowWidth ||
+                previous.windowHeight != settings.windowHeight ||
+                previous.fontPath != settings.fontPath ||
+                previous.overlayEnabled != settings.overlayEnabled
+            if (engineChanged) {
+                engine?.stop()
+                startEngine()
+            }
+            val oscChanged = previous.oscHost != settings.oscHost ||
+                previous.oscPort != settings.oscPort ||
+                previous.oscListenPort != settings.oscListenPort
+            if (oscChanged) {
+                osc?.stop()
+                startOsc()
+            }
+            val proxyChanged = previous.proxyHost != settings.proxyHost ||
+                previous.proxyPort != settings.proxyPort
+            if (proxyChanged && loggedIn) {
+                pipeline?.stop()
+                pipeline?.start()
+            }
+            scheduleUiSync()
+        }
+
+        override suspend fun login(request: LoginRequest): String {
+            val client = api ?: return "插件尚未就绪"
+            if (request.username.isBlank() || request.password.isBlank()) return "请输入账号和密码"
+            pendingTwoFactor = false
+            twoFactorMethods = emptyList()
+            lastError = ""
+            noticeText = ""
+            return try {
+                val outcome = client.login(request.username.trim(), request.password)
+                applyAuthOutcome(outcome)
+            } catch (e: Throwable) {
+                val message = e.message ?: "登录失败"
+                lastError = message
+                scheduleUiSync()
+                message
+            }
+        }
+
+        override suspend fun verifyTwoFactor(request: TwoFactorRequest): String {
+            val client = api ?: return "插件尚未就绪"
+            if (request.code.isBlank()) return "请输入验证码"
+            return try {
+                val outcome = client.verifyTwoFactor(request.code, request.method)
+                applyAuthOutcome(outcome)
+            } catch (e: Throwable) {
+                val message = e.message ?: "验证失败"
+                lastError = message
+                scheduleUiSync()
+                message
+            }
+        }
+
+        override suspend fun logout(): String {
+            api?.clearCookies()
+            sessionStore?.clear()
+            pipeline?.stop()
+            friendService?.clear()
+            outfitService?.clear()
+            loggedIn = false
+            accountId = ""
+            accountName = ""
+            pendingTwoFactor = false
+            twoFactorMethods = emptyList()
+            sessionSaved = false
+            note = "已退出登录"
+            lastError = ""
+            noticeText = ""
+            oscParamCount = -1
+            currentAvatarId = ""
+            scheduleUiSync()
+            return ""
+        }
+
+        override suspend fun refresh(): String {
+            if (page == "outfits") {
+                page = "friends"
+                scheduleUiSync()
+            }
+            return refreshFriendsNow()
+        }
+
+        override suspend fun outfitState(): OutfitStateDto =
+            outfitService?.stateDto() ?: OutfitStateDto(hint = "换装服务尚未就绪")
+
+        override suspend fun applyPreset(request: PresetRef): String = applyPresetNow(request.id)
+
+        override suspend fun deletePreset(request: PresetRef): String = deletePresetNow(request.id)
+
+        override suspend fun savePreset(request: SavePresetRequest): String = savePresetNow(request.name)
+
+        override suspend fun openConsole(): String {
+            val ctx = context ?: return "插件尚未就绪"
+            return runCatching {
+                ctx.server.messenger.post(
+                    Message(
+                        target = "console",
+                        channel = "console",
+                        payload = "open".encodeToByteArray(),
+                    ),
+                )
+                ""
+            }.getOrElse { it.message ?: "打开终端失败" }
+        }
+    }
+
+    override fun onLoad(context: PluginContext) {
+        this.context = context
+        context.ui.register(PAGE)
+        context.ui.provide(VrcPanelUiDispatcher(service))
+    }
+
+    override fun onEnable() {
+        val ctx = context ?: return
+        settings = runCatching { ctx.config.read(VrcPanelSettings.serializer(), SECTION) }
+            .onFailure {
+                if (it is NoSuchElementException) {
+                    Log.info("尚未保存设置，使用默认值")
+                } else {
+                    Log.warn("读取设置失败：${it::class.simpleName} ${it.message}")
+                }
+            }
+            .getOrElse { VrcPanelSettings() }
+
+        dataDir = ctx.dataDir
+        val nativeDir = runCatching { ctx.materialize("native") }
+            .onFailure { Log.warn("物化原生资源失败：${it.message}") }
+            .getOrNull()
+        uiDir = runCatching { ctx.materialize("native-ui") }
+            .onFailure { Log.warn("物化界面资源失败：${it.message}") }
+            .getOrNull()
+            ?: nativeDir?.let { "$it\\ui" }
+            ?: ""
+        engineDllPath = if (nativeDir != null) "$nativeDir\\vrcp_engine.dll" else ""
+        sessionStore = SessionStore("$dataDir\\session.bin")
+        api = VrcApi(ctx) { proxyString() }
+        friendService = FriendService(api!!) { scheduleUiSync() }
+        pipeline = PipelineClient(
+            ctx = ctx,
+            api = api!!,
+            proxyProvider = { proxyString() },
+            onEvent = { type, content -> friendService?.applyPipelineEvent(type, content) },
+            onStateChanged = { scheduleUiSync() },
+        )
+        osc = OscService(
+            ctx = ctx,
+            host = settings.oscHost,
+            port = settings.oscPort,
+            listenPort = settings.oscListenPort,
+            onStatusChanged = { scheduleUiSync() },
+            onAvatarChanged = { avatarId -> handleAvatarChanged(avatarId) },
+            onParameterChanged = { name, value -> outfitService?.onParam(name, value) },
+        )
+        outfitService = OutfitService(
+            storePath = "$dataDir\\osc-presets.json",
+            oscProvider = { osc },
+            autoReplayProvider = { settings.autoReplayPreset },
+            onChanged = { scheduleUiSync() },
+        )
+
+        EngineApi.setActionSink { action, arg -> nativeActions.trySend(NativeAction(action, arg)) }
+        actionJob = ctx.scope.launch(ctx.dispatchers.io) {
+            for (item in nativeActions) handleNativeAction(item)
+        }
+
+        startEngine()
+        startOsc()
+        ctx.scope.launch(ctx.dispatchers.io) { bootstrap() }
+        Log.info("VRC Panel 已启用（桌面预览窗口模式）")
+    }
+
+    override fun onDisable() {
+        val ctx = context
+        pipeline?.stop()
+        osc?.stop()
+        uiSyncJob?.cancel()
+        actionJob?.cancel()
+        runCatching { engine?.stop() }
+            .onFailure { Log.warn("停止原生窗口失败：${it.message}") }
+        EngineApi.setActionSink(null)
+        ctx?.ui?.unprovide("vrcpanel")
+        ctx?.ui?.unregister(PAGE.id)
+        Log.info("VRC Panel 已停止")
+    }
+
+    private fun applyAuthOutcome(outcome: VrcApi.Outcome): String {
+        if (outcome.error.isNotBlank()) {
+            lastError = outcome.error
+            noticeText = ""
+            scheduleUiSync()
+            return outcome.error
+        }
+        if (outcome.twoFactorMethods.isNotEmpty()) {
+            pendingTwoFactor = true
+            twoFactorMethods = outcome.twoFactorMethods
+            note = "请输入两步验证码"
+            lastError = ""
+            scheduleUiSync()
+            return ""
+        }
+        val user = outcome.user
+        if (user != null) {
+            handleLoggedIn(user)
+            return ""
+        }
+        lastError = "登录响应异常"
+        scheduleUiSync()
+        return lastError
+    }
+
+    private fun handleLoggedIn(user: JsonObject) {
+        loggedIn = true
+        pendingTwoFactor = false
+        twoFactorMethods = emptyList()
+        accountId = (user["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        accountName = (user["displayName"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { accountId }
+        lastError = ""
+        noticeText = ""
+        note = "已登录 VRChat"
+        sessionSaved = sessionStore?.save(api?.cookieSnapshot().orEmpty()) == true
+        if (!sessionSaved) Log.warn("未能保存会话 Cookie（下次启动需要重新登录）")
+        pipeline?.start()
+        scheduleUiSync()
+        val ctx = context ?: return
+        ctx.scope.launch(ctx.dispatchers.io) {
+            val error = refreshFriendsNow()
+            if (error.isNotBlank()) {
+                lastError = error
+                scheduleUiSync()
+            }
+        }
+    }
+
+    private suspend fun refreshFriendsNow(): String {
+        if (!loggedIn) return "请先在桌面控制面板登录 VRChat"
+        val service = friendService ?: return "好友服务尚未就绪"
+        return refreshMutex.withLock {
+            val error = service.refresh()
+            if (error.isNotBlank()) lastError = error else lastError = ""
+            noticeText = if (error.isBlank()) "好友位置已刷新" else ""
+            scheduleUiSync()
+            error
+        }
+    }
+
+    private suspend fun bootstrap() {
+        val client = api ?: return
+        val configError = client.checkConfig()
+        if (configError.isBlank()) {
+            apiReachable = true
+            note = "VRChat API 可访问，等待登录"
+            Log.info("VRChat 公共接口可访问")
+        } else {
+            apiReachable = false
+            note = "无法连接 VRChat API：$configError"
+            Log.warn("VRChat 公共接口检查失败：$configError")
+        }
+        val store = sessionStore
+        val cookies = store?.load()
+        if (!cookies.isNullOrEmpty()) {
+            client.restoreCookies(cookies)
+            val outcome = try {
+                client.fetchCurrentUser()
+            } catch (e: Throwable) {
+                VrcApi.Outcome(error = e.message ?: "自动登录失败")
+            }
+            if (outcome.user != null) {
+                handleLoggedIn(outcome.user)
+                return
+            }
+            if (outcome.error.contains("401")) {
+                client.clearCookies()
+                store?.clear()
+                sessionSaved = false
+                note = "会话已过期，请重新登录"
+            } else if (outcome.error.isNotBlank()) {
+                note = outcome.error
+            }
+        }
+        scheduleUiSync()
+    }
+
+    private fun startEngine() {
+        if (engineDllPath.isBlank()) {
+            overlayError = "缺少原生引擎资源"
+            return
+        }
+        val api = engine ?: EngineApi.load(engineDllPath)
+        if (api == null) {
+            overlayError = "加载 vrcp_engine.dll 失败：$engineDllPath"
+            Log.warn(overlayError)
+            scheduleUiSync()
+            return
+        }
+        engine = api
+        api.bindActions()
+        val code = api.start(settings, dataDir, uiDir)
+        if (code != 0) {
+            overlayError = api.lastError().ifBlank { "启动桌面窗口失败（code=$code）" }
+            Log.warn("启动原生窗口失败：$overlayError")
+        } else {
+            overlayError = ""
+            Log.info("桌面预览窗口已启动：${settings.windowWidth}x${settings.windowHeight}")
+        }
+        scheduleUiSync()
+    }
+
+    private fun startOsc() {
+        osc?.start()
+        scheduleUiSync()
+    }
+
+    private fun scheduleUiSync() {
+        val ctx = context ?: return
+        uiSyncJob?.cancel()
+        uiSyncJob = ctx.scope.launch(ctx.dispatchers.compute) {
+            delay(120)
+            updateNativeUi()
+        }
+    }
+
+    private suspend fun updateNativeUi() {
+        val api = engine ?: return
+        val outfitMode = page == "outfits"
+        val service = friendService
+        val outfit = outfitService
+        val rows = if (outfitMode) {
+            runCatching { outfit?.buildRows() ?: emptyList() }.getOrElse { emptyList() }
+        } else {
+            runCatching { service?.buildRows() ?: emptyList() }.getOrElse { emptyList() }
+        }
+        val online = if (outfitMode) 0 else (runCatching { service?.onlineCount() }.getOrNull() ?: 0)
+        val loading = !outfitMode && service?.loading == true
+        val oscStatus = buildOscNote()
+        oscNote = oscStatus
+        uiMutex.withLock {
+            if (!api.isRunning()) return@withLock
+            api.setAccount(
+                when {
+                    loggedIn -> accountName.ifBlank { accountId }.ifBlank { "已登录" }
+                    pendingTwoFactor -> "等待两步验证"
+                    else -> "未登录"
+                },
+            )
+            if (outfitMode) {
+                api.setStatus(
+                    when {
+                        outfit == null -> "换装服务尚未就绪"
+                        outfit.avatarId.isBlank() -> "换装预设 · 等待 VRChat 发送 /avatar/change（需在游戏内开启 OSC）"
+                        else -> "换装预设 · 当前模型：${outfit.avatarName}（${outfit.paramCount} 个参数）"
+                    },
+                )
+                api.setSummary("${rows.size} 个预设")
+                api.setEmptyHint(
+                    "还没有换装预设",
+                    "在 VRChat 中调整好穿着后，点击上方「保存当前穿着」生成预设；之后可一键应用。",
+                )
+            } else {
+                api.setStatus(
+                    when {
+                        pendingTwoFactor -> "VRChat 需要两步验证，请在桌面控制面板输入验证码"
+                        loggedIn -> if (pipeline?.connected == true) {
+                            "已连接 VRChat API 与实时事件"
+                        } else {
+                            "已登录 VRChat API，实时事件重连中"
+                        }
+                        apiReachable -> "VRChat API 可访问 · 请在桌面控制面板登录"
+                        note.isNotBlank() -> note
+                        else -> "未登录 VRChat"
+                    },
+                )
+                api.setSummary(if (loggedIn) "在线 $online · 实例 ${service?.instanceCount ?: 0}" else "")
+                api.setEmptyHint(
+                    "暂无在线好友位置",
+                    "在桌面控制面板登录 VRChat 后，点击右上角「刷新」。",
+                )
+            }
+            api.setNotice(buildNotice())
+            api.setFooter("桌面预览窗口 · $oscStatus · 由 vrcp_engine.dll 渲染")
+            api.setLoading(loading)
+            api.setInstances(rows)
+        }
+    }
+
+    private fun buildNotice(): String = when {
+        lastError.isNotBlank() -> lastError
+        noticeText.isNotBlank() -> noticeText
+        else -> ""
+    }
+
+    private fun proxyString(): String {
+        val port = settings.proxyPort
+        if (port !in 1..65535) return ""
+        val host = settings.proxyHost.trim().ifBlank { "127.0.0.1" }
+        return "$host:$port"
+    }
+
+    private fun buildOscNote(): String {
+        val service = osc ?: return ""
+        if (!service.listening) {
+            return service.lastError.ifBlank { "未启动" }
+        }
+        val base = "OSC 监听 127.0.0.1:${settings.oscListenPort} · 目标 ${settings.oscHost}:${settings.oscPort}"
+        return if (oscParamCount >= 0) "$base · 当前模型参数 $oscParamCount 个" else base
+    }
+
+    private suspend fun handleNativeAction(item: NativeAction) {
+        Log.info("悬浮窗动作：${item.action}")
+        when (item.action) {
+            "refresh" -> {
+                if (page == "outfits") {
+                    page = "friends"
+                    scheduleUiSync()
+                }
+                val error = refreshFriendsNow()
+                if (error.isNotBlank()) {
+                    lastError = error
+                    scheduleUiSync()
+                }
+            }
+            "join" -> handleJoin(item.arg)
+            "request-invite" -> handleRequestInvite(item.arg)
+            "show-friends" -> switchPage("friends")
+            "show-outfits" -> switchPage("outfits")
+            "save-preset" -> {
+                savePresetNow("")
+            }
+            "apply-preset" -> {
+                applyPresetNow(item.arg)
+            }
+            "delete-preset" -> {
+                deletePresetNow(item.arg)
+            }
+        }
+    }
+
+    private fun switchPage(target: String) {
+        page = target
+        lastError = ""
+        noticeText = ""
+        scheduleUiSync()
+    }
+
+    private suspend fun savePresetNow(name: String): String {
+        val service = outfitService ?: return "换装服务尚未就绪"
+        val error = service.saveCurrent(name)
+        if (error.isBlank()) {
+            lastError = ""
+            noticeText = service.lastNote
+        } else {
+            lastError = error
+            noticeText = ""
+        }
+        scheduleUiSync()
+        return error
+    }
+
+    private suspend fun applyPresetNow(presetId: String): String {
+        val service = outfitService ?: return "换装服务尚未就绪"
+        val error = service.applyPreset(presetId)
+        if (error.isBlank()) {
+            lastError = ""
+            noticeText = service.lastNote
+            val osc = osc
+            if (osc != null && osc.receivedCount == 0) {
+                Log.warn("已发送预设 OSC，但尚未收到 VRChat 回显（请确认游戏内已开启 OSC）")
+            }
+        } else {
+            lastError = error
+            noticeText = ""
+        }
+        scheduleUiSync()
+        return error
+    }
+
+    private suspend fun deletePresetNow(presetId: String): String {
+        val service = outfitService ?: return "换装服务尚未就绪"
+        val error = service.deletePreset(presetId)
+        if (error.isBlank()) {
+            lastError = ""
+            noticeText = service.lastNote
+        } else {
+            lastError = error
+            noticeText = ""
+        }
+        scheduleUiSync()
+        return error
+    }
+
+    private suspend fun handleJoin(location: String) {
+        if (!loggedIn) {
+            lastError = "请先在桌面控制面板登录 VRChat"
+            scheduleUiSync()
+            return
+        }
+        val trimmed = location.trim()
+        if (trimmed.isBlank() || trimmed == "private" || trimmed == "traveling" || trimmed == "active") {
+            noticeText = when (trimmed) {
+                "private" -> "私人房间需要房主邀请，可点击「求邀」"
+                "traveling" -> "好友正在切换世界，请稍后刷新"
+                "active" -> "好友尚未进入世界，无法直接加入"
+                else -> "无效的实例地址"
+            }
+            lastError = ""
+            scheduleUiSync()
+            return
+        }
+        val url = "vrchat://launch?ref=vrc.panel&id=$trimmed"
+        if (openExternalUrl(url)) {
+            noticeText = "已调用 vrchat:// 深链请求加入"
+            lastError = ""
+            scheduleUiSync()
+            return
+        }
+        val error = api?.inviteMyself(trimmed).orEmpty()
+        if (error.isBlank()) {
+            noticeText = "深链不可用，已向自己发送邀请，请在游戏内接受"
+            lastError = ""
+        } else {
+            lastError = "加入失败：$error"
+            noticeText = ""
+        }
+        scheduleUiSync()
+    }
+
+    private suspend fun handleRequestInvite(userId: String) {
+        if (!loggedIn) {
+            lastError = "请先在桌面控制面板登录 VRChat"
+            scheduleUiSync()
+            return
+        }
+        if (userId.isBlank()) {
+            noticeText = "该实例没有可请求邀请的好友"
+            lastError = ""
+            scheduleUiSync()
+            return
+        }
+        val error = api?.requestInvite(userId).orEmpty()
+        if (error.isBlank()) {
+            noticeText = "已向好友发送请求邀请"
+            lastError = ""
+        } else {
+            lastError = "请求邀请失败：$error"
+            noticeText = ""
+        }
+        scheduleUiSync()
+    }
+
+    private suspend fun handleAvatarChanged(avatarId: String) {
+        currentAvatarId = avatarId
+        Log.info("OSC 收到 /avatar/change：$avatarId")
+        val service = outfitService
+        if (service == null) {
+            oscNote = "OSC 收到 /avatar/change $avatarId"
+            scheduleUiSync()
+            return
+        }
+        val userId = accountId
+        val profile = getenv("USERPROFILE")?.toKString().orEmpty()
+        val path = if (userId.isNotBlank() && profile.isNotBlank()) {
+            "$profile\\AppData\\LocalLow\\VRChat\\VRChat\\OSC\\$userId\\Avatars\\$avatarId.json"
+        } else {
+            ""
+        }
+        val text = if (path.isNotBlank()) WinFile.readBytes(path)?.decodeToString() else null
+        val note = service.loadAvatar(avatarId, text)
+        oscParamCount = service.paramCount
+        Log.info("OSC $note")
+        val replay = service.autoReplay()
+        if (replay.isNotBlank()) {
+            noticeText = replay
+            lastError = ""
+            Log.info("OSC $replay")
+        } else if (text == null) {
+            noticeText = "未找到当前模型参数配置：请确认游戏内已开启 OSC"
+        }
+        scheduleUiSync()
+    }
+
+    private fun applySettings(next: VrcPanelSettings) {
+        val ctx = context ?: return
+        settings = next
+        runCatching {
+            ctx.config.write(VrcPanelSettings.serializer(), settings, SECTION)
+            ctx.config.save()
+        }.onFailure {
+            Log.warn("保存设置失败：${it.message}")
+        }
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun openExternalUrl(url: String): Boolean = memScoped {
+        val buffer = allocArray<UShortVar>(url.length + 1)
+        for (index in url.indices) buffer[index] = url[index].code.toUShort()
+        buffer[url.length] = 0u
+        val handle = ShellExecuteW(null, null, buffer, null, null, SW_SHOWNORMAL)
+        handle != null && handle.toLong() > 32
+    }
+
+    companion object {
+        const val SECTION = "vrcpanel"
+
+        val PAGE = UiPage(
+            id = "main",
+            title = "VRC Panel",
+            order = 30,
+            entry = "index.html",
+        )
+    }
+}
