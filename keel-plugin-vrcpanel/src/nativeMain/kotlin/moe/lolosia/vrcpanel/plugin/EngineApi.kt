@@ -130,6 +130,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
     ): T = memScoped {
         val config = alloc<vrcp_config>()
         writeText(config.data_dir, 520, dataDir)
+        writeText(config.openvr_dll, 520, "")
         writeText(config.ui_dir, 520, uiDir)
         writeText(config.font_path, 520, settings.fontPath)
         writeText(config.osc_host, 128, settings.oscHost)
@@ -142,7 +143,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         }
         config.window_width = settings.windowWidth
         config.window_height = settings.windowHeight
-        config.reserved = 0
+        config.wheel_enabled = if (settings.wheelEnabled) 1 else 0
         config.overlay_offset_x = settings.overlayOffsetX
         config.overlay_offset_y = settings.overlayOffsetY
         config.overlay_distance = settings.overlayDistance

@@ -46,6 +46,16 @@ fun cmakeExecutable(): String {
     return "cmake"
 }
 
+/** 当前 cmake 支持的生成器列表（用于避免 VS 版本与 cmake 版本不匹配）。 */
+fun cmakeSupportedGenerators(cmakePath: String): String = try {
+    val process = ProcessBuilder(cmakePath, "--help").redirectErrorStream(true).start()
+    val text = process.inputStream.bufferedReader().readText()
+    process.waitFor()
+    text
+} catch (_: Exception) {
+    ""
+}
+
 /** 按本机已安装的 Visual Studio 选生成器；可用 -Pnative.generator 覆盖。 */
 fun visualStudioGenerator(): String {
     (findProperty("native.generator") as String?)?.takeIf { it.isNotBlank() }?.let { return it }
@@ -58,10 +68,18 @@ fun visualStudioGenerator(): String {
         "D:\\Program Files (x86)",
         "D:\\Program Files",
     )
-    if (roots.any { File(it, "Microsoft Visual Studio/18").isDirectory }) {
-        return "Visual Studio 18 2026"
+    val candidates = buildList {
+        if (roots.any { File(it, "Microsoft Visual Studio/18").isDirectory }) {
+            add("Visual Studio 18 2026")
+        }
+        if (roots.any { File(it, "Microsoft Visual Studio/2022").isDirectory } ||
+            File("C:\\Program Files (x86)/Microsoft Visual Studio/2019").isDirectory
+        ) {
+            add("Visual Studio 17 2022")
+        }
     }
-    return "Visual Studio 17 2022"
+    val supported = cmakeSupportedGenerators(cmake)
+    return candidates.firstOrNull { supported.contains(it) } ?: "Visual Studio 17 2022"
 }
 
 val cmake by lazy { cmakeExecutable() }

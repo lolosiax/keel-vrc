@@ -74,4 +74,7 @@ void TouchModel();
 // 在窗口线程上运行桌面 UI，返回进程内退出码（0 = 正常关闭）。
 int32_t RunUiWindow(const vrcp_config& config);
 
+// OpenVR 悬浮窗模式（vrcp_openvr.cpp）；同样返回进程内退出码。
+int32_t RunUiOverlay(const vrcp_config& config);
+
 }  // namespace vrcp

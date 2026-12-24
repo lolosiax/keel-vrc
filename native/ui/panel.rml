@@ -8,7 +8,7 @@
 		<div class="header">
 			<div class="title-block">
 				<div class="title">VRC Panel</div>
-				<div class="subtitle">好友位置面板 · 桌面预览窗口（临时替代 OpenVR 悬浮窗）</div>
+				<div class="subtitle">好友位置面板 · 模型换装预设</div>
 			</div>
 			<div class="account">{{ account }}</div>
 		</div>

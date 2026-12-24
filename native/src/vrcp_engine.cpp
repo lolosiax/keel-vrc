@@ -84,9 +84,9 @@ int32_t vrcp_engine_start(const vrcp_config* config) {
     if (sanitized.window_width <= 0) sanitized.window_width = 1120;
     if (sanitized.window_height <= 0) sanitized.window_height = 760;
     if (sanitized.display_mode == VRCP_DISPLAY_DEFAULT) sanitized.display_mode = VRCP_DISPLAY_WINDOW;
-    if (sanitized.display_mode != VRCP_DISPLAY_WINDOW) {
-        vrcp::SetLastError("OpenVR 悬浮窗尚未实现；当前环境请使用桌面预览窗口（display_mode=1）");
-        return VRCP_E_NOT_IMPLEMENTED;
+    if (sanitized.display_mode != VRCP_DISPLAY_WINDOW && sanitized.display_mode != VRCP_DISPLAY_OPENVR) {
+        vrcp::SetLastError("未知的 display_mode（支持 1=桌面预览窗口 / 2=OpenVR 悬浮窗）");
+        return VRCP_E_INVALID_ARG;
     }
 
     {
@@ -107,7 +107,12 @@ int32_t vrcp_engine_start(const vrcp_config* config) {
         return VRCP_E_INIT;
     }
     if (s.init_code != VRCP_OK) {
-        return s.init_code;
+        const int32_t code = s.init_code;
+        // 等初始化失败的线程彻底收尾，避免紧接着的重试（如 OpenVR 失败后回退桌面窗口）撞上 ALREADY_RUNNING
+        std::thread failed = std::move(s.thread);
+        lock.unlock();
+        if (failed.joinable()) failed.join();
+        return code;
     }
     return VRCP_OK;
 }

@@ -2,7 +2,7 @@
 
 SteamVR 悬浮面板 + 桌面配置面板：在 VR 内批量查看 VRChat 好友位置与房间、一键加入/邀请，并通过 OSC 管理模型与服装预设，补足 VRChat 自带好友面板与 Action Menu 的低效体验。
 
-> 当前状态：**仅创建项目骨架**，功能尚未实现。需求与方案见 [doc/需求文档.md](doc/需求文档.md)，当前进度见 [doc/项目记忆.md](doc/项目记忆.md)。
+> 当前状态：M0–M3 已实现（登录/2FA、Pipeline 实时事件、好友位置、OSC 预设）；OpenVR 悬浮窗（SteamVR Dashboard + HMD 跟随）已实现并完成渲染验证，实机交互与手腕悬浮/全局快捷键仍待完善。需求与方案见 [doc/需求文档.md](doc/需求文档.md)，当前进度与踩坑见 [doc/项目记忆.md](doc/项目记忆.md)。
 
 ## 功能（规划）
 
@@ -28,7 +28,7 @@ SteamVR 悬浮面板 + 桌面配置面板：在 VR 内批量查看 VRChat 好友
 - Windows + JDK 21
 - Visual Studio（C++ 桌面工作负载，含 CMake）与 WebView2 Runtime
 - SteamVR（Overlay 与真实功能验证）
-- keel 工件已发布到本机 mavenLocal（`F:\Develop\Kotlin\keel` 执行过 `publishAllToMavenLocal`）
+- keel 工件已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行过 `publishAllToMavenLocal`）
 
 ## 构建与运行
 
@@ -51,13 +51,18 @@ SteamVR 悬浮面板 + 桌面配置面板：在 VR 内批量查看 VRChat 好友
 
 ## 使用
 
-骨架阶段：双击 `VrcPanel.exe` 后，控制面板显示「VRC Panel」页面骨架与「打开终端」按钮；数据根为 `%LOCALAPPDATA%\Keel`。
-
-功能落地后使用前需在 VRChat 内开启 OSC（Action Menu → Options → OSC → Enabled，或启动参数 `--osc=9000:9001`）。
+- 启动后在桌面控制面板登录 VRChat（含两步验证），会话 Cookie 经 DPAPI 加密保存，下次启动自动恢复。
+- 显示模式（控制面板「显示与 OSC 设置」）：
+  - **SteamVR 悬浮窗（OpenVR）**：在 SteamVR Dashboard → Add-ons → VRC Panel 打开可交互面板（不自动弹出 Dashboard）；HMD 跟随悬浮窗可单独开关（偏移/距离/缩放/不透明度可调）；SteamVR 未启动或头显未连接时自动回退桌面预览窗口。
+  - **桌面预览窗口**：无 VR / 不开游戏时用同一套 RmlUi 面板调试。
+- 悬浮面板分「好友位置 / 换装预设 / 保存当前穿着」三页；点击「加入」走 `vrchat://launch` 深链，失败自动降级 self-invite；「求邀」调用 requestInvite。
+- **左 X 径向轮盘（OpenVR）**：默认绑定左 X，按住时在 HMD 前方 0.62m 显示 8 向轮盘；左手柄相对按下点移动选择扇区（中心 6cm 死区无动作），松手执行、死区取消。扇区：右=静音/解除（OSC `/input/Voice` 脉冲）、右上/左上/左下=当前模型预设 1/2/3、上=保存当前穿着、左=刷新好友、下=换装预设页、右下=好友位置页。SteamVR 不支持 Overlay 拦截发给 VRChat 的按键：**需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 中解绑左 X 的静音**，否则按 X 会同时触发 VRChat 静音；VRC Panel 的绑定可在同一界面调整，或在控制面板关闭「启用左 X 径向轮盘」。
+- 使用 OSC 功能（参数回显、保存当前穿着、自动重放）前需在 VRChat 内开启 OSC（Action Menu → Options → OSC → Enabled，或启动参数 `--osc=9000:9001`）；9001 端口若被其他 OSC 工具占用会提示绑定失败（发送 9000 不受影响）。
 
 ## 已知限制
 
-- 目前只有骨架：原生引擎为占位实现（`vrcp_engine_start` 返回未实现），面板只显示状态占位，无登录/好友/换装功能。
+- OpenVR 悬浮窗目前只有 Dashboard 入口可交互（激光指针）；HMD 跟随悬浮窗为只读展示；手腕悬浮与更多全局手柄快捷键尚未实现（目前仅左 X 径向轮盘）。
+- 换装预设只有「保存当前穿着 / 应用 / 删除」，参数语义标注、排序、重命名未做；OSCQuery 未实现。
 - 不修改 VRChat 游戏进程，不使用游戏内存；仅使用官方 API、OSC、日志与 OpenVR。
 - 仅支持 Windows + SteamVR。
 

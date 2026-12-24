@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 /**
  * 持久化在 `config/plugins/vrc-panel.yaml` 的全部设置。
  *
- * @property overlayEnabled 是否启用悬浮面板（桌面窗口或 OpenVR 悬浮窗）
+ * @property overlayEnabled OpenVR 模式下是否显示 HMD 跟随悬浮窗（Dashboard 入口始终创建且可交互）
  * @property displayMode 呈现模式：`window` 桌面预览窗口（临时替代 OpenVR），`openvr` SteamVR 悬浮窗（后续）
  * @property windowWidth 桌面预览窗口逻辑宽度（dp）
  * @property windowHeight 桌面预览窗口逻辑高度（dp）
@@ -21,10 +21,12 @@ import kotlinx.serialization.Serializable
  * @property overlayDistance 悬浮窗到头显的距离（米）
  * @property overlayScale 悬浮窗缩放倍率（1.0 = 基准尺寸）
  * @property overlayOpacity 悬浮窗整体不透明度（0.1 ~ 1.0）
+ * @property wheelEnabled OpenVR 模式下启用左 X 径向轮盘（需先在 SteamVR 中把 VRChat 的左 X 静音解绑）
  */
 @Serializable
 data class VrcPanelSettings(
     val overlayEnabled: Boolean = true,
+    val wheelEnabled: Boolean = true,
     val displayMode: String = "window",
     val windowWidth: Int = 1120,
     val windowHeight: Int = 760,

@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +63,14 @@ fun App(port: VrcPanelPort) {
     var proxyPort by remember { mutableStateOf("7890") }
     var windowWidth by remember { mutableStateOf("1120") }
     var windowHeight by remember { mutableStateOf("760") }
+    var displayMode by remember { mutableStateOf("window") }
+    var overlayEnabled by remember { mutableStateOf(true) }
+    var wheelEnabled by remember { mutableStateOf(true) }
+    var overlayOffsetX by remember { mutableStateOf("0.0") }
+    var overlayOffsetY by remember { mutableStateOf("-0.29") }
+    var overlayDistance by remember { mutableStateOf("1.35") }
+    var overlayScale by remember { mutableStateOf("1.0") }
+    var overlayOpacity by remember { mutableStateOf("0.85") }
     var fontPath by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
@@ -72,6 +81,14 @@ fun App(port: VrcPanelPort) {
         proxyPort = if (next.proxyPort > 0) next.proxyPort.toString() else ""
         windowWidth = next.windowWidth.toString()
         windowHeight = next.windowHeight.toString()
+        displayMode = next.displayMode
+        overlayEnabled = next.overlayEnabled
+        wheelEnabled = next.wheelEnabled
+        overlayOffsetX = next.overlayOffsetX.toString()
+        overlayOffsetY = next.overlayOffsetY.toString()
+        overlayDistance = next.overlayDistance.toString()
+        overlayScale = next.overlayScale.toString()
+        overlayOpacity = next.overlayOpacity.toString()
         fontPath = next.fontPath
     }
 
@@ -152,8 +169,9 @@ fun App(port: VrcPanelPort) {
             StatusLine(
                 label = "悬浮窗口",
                 value = when {
-                    snapshot.overlayConnected && snapshot.displayMode == "window" -> "桌面预览窗口已打开（临时替代 OpenVR）"
-                    snapshot.overlayConnected -> "已连接"
+                    snapshot.overlayConnected && snapshot.overlayError.isNotBlank() -> "已打开：${snapshot.overlayError}"
+                    snapshot.overlayConnected && snapshot.displayMode == "openvr" -> "SteamVR 悬浮窗已连接"
+                    snapshot.overlayConnected -> "桌面预览窗口已打开（临时替代 OpenVR）"
                     snapshot.overlayError.isNotBlank() -> "未连接：${snapshot.overlayError}"
                     else -> "未连接"
                 },
@@ -430,23 +448,115 @@ fun App(port: VrcPanelPort) {
         Spacer(Modifier.height(16.dp))
         Section("显示与 OSC 设置") {
             Text(
-                text = "显示模式：桌面预览窗口（临时替代 OpenVR 悬浮窗）",
+                text = "显示模式",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (displayMode == "openvr") {
+                    Button(onClick = { displayMode = "openvr" }) { Text("SteamVR 悬浮窗（OpenVR）") }
+                } else {
+                    OutlinedButton(onClick = { displayMode = "openvr" }) { Text("SteamVR 悬浮窗（OpenVR）") }
+                }
+                if (displayMode == "window") {
+                    Button(onClick = { displayMode = "window" }) { Text("桌面预览窗口") }
+                } else {
+                    OutlinedButton(onClick = { displayMode = "window" }) { Text("桌面预览窗口") }
+                }
+            }
+            if (displayMode == "openvr") {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "入口在 SteamVR Dashboard → Add-ons → VRC Panel（激光指针交互，启动时不会自动弹出 Dashboard）；HMD 跟随悬浮窗可单独关闭（只读展示）。SteamVR 未启动或头显未连接时自动回退桌面预览窗口。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = overlayEnabled,
+                        onCheckedChange = { overlayEnabled = it },
+                    )
+                    Text(
+                        text = "启用 HMD 跟随悬浮窗（视野前方只读面板）",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = wheelEnabled,
+                        onCheckedChange = { wheelEnabled = it },
+                    )
+                    Text(
+                        text = "启用左 X 径向轮盘（按住展开，移动手柄选扇区，松开执行）",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Text(
+                    text = "轮盘默认绑定左 X（oculus_touch 配置）；需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 里把左 X 的静音解绑，否则会同时触发。扇区：右=静音/解除（OSC /input/Voice），右上/左上/左下=当前模型的预设 1/2/3，上=保存当前穿着，左=刷新好友，下=换装预设页，右下=好友位置页；中心死区松手取消。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = overlayOffsetX,
+                        onValueChange = { overlayOffsetX = it },
+                        label = { Text("左右偏移 X (米)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = overlayOffsetY,
+                        onValueChange = { overlayOffsetY = it },
+                        label = { Text("上下偏移 Y (米)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = overlayDistance,
+                        onValueChange = { overlayDistance = it },
+                        label = { Text("到头显距离 (米)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = overlayScale,
+                        onValueChange = { overlayScale = it },
+                        label = { Text("缩放倍率") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = overlayOpacity,
+                    onValueChange = { overlayOpacity = it },
+                    label = { Text("悬浮窗不透明度 (0.1 ~ 1.0)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = windowWidth,
                     onValueChange = { windowWidth = it.filter(Char::isDigit) },
-                    label = { Text("窗口宽 (dp)") },
+                    label = { Text("界面宽 (dp)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
                     value = windowHeight,
                     onValueChange = { windowHeight = it.filter(Char::isDigit) },
-                    label = { Text("窗口高 (dp)") },
+                    label = { Text("界面高 (dp)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -503,9 +613,16 @@ fun App(port: VrcPanelPort) {
                 Button(
                     onClick = {
                         val next = settings.copy(
-                            displayMode = "window",
+                            displayMode = displayMode,
+                            overlayEnabled = overlayEnabled,
+                            wheelEnabled = wheelEnabled,
                             windowWidth = windowWidth.toIntOrNull()?.coerceIn(480, 3840) ?: 1120,
                             windowHeight = windowHeight.toIntOrNull()?.coerceIn(360, 2560) ?: 760,
+                            overlayOffsetX = overlayOffsetX.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetX,
+                            overlayOffsetY = overlayOffsetY.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetY,
+                            overlayDistance = overlayDistance.toDoubleOrNull()?.coerceIn(0.4, 6.0) ?: settings.overlayDistance,
+                            overlayScale = overlayScale.toDoubleOrNull()?.coerceIn(0.4, 4.0) ?: settings.overlayScale,
+                            overlayOpacity = overlayOpacity.toDoubleOrNull()?.coerceIn(0.1, 1.0) ?: settings.overlayOpacity,
                             fontPath = fontPath.trim(),
                             oscHost = oscHost.trim().ifBlank { "127.0.0.1" },
                             oscPort = oscPort.toIntOrNull()?.coerceIn(1, 65535) ?: 9000,
@@ -515,11 +632,7 @@ fun App(port: VrcPanelPort) {
                         runBusy {
                             port.saveSettings(next)
                             settings = next
-                            if (next.displayMode != snapshot.displayMode) {
-                                "设置已保存；显示模式变更将在重新启用插件后生效"
-                            } else {
-                                null
-                            }
+                            null
                         }
                     },
                     enabled = !busy,

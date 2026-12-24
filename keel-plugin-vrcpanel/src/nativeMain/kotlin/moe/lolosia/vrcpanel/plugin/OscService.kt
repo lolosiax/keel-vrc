@@ -111,6 +111,19 @@ internal class OscService(
         return sendMessage("/avatar/change", listOf(Value.StringValue(avatarId)))
     }
 
+    /**
+     * VRChat OSC 输入按钮按 Int 1/0 处理：先发 0 复位，再发 1（0→1 触发切换），最后发 0。
+     * 在「切换语音（Toggle Voice）」开启时会切换一次静音。
+     */
+    suspend fun toggleMute(): Boolean {
+        val reset = sendMessage("/input/Voice", listOf(Value.IntValue(0)))
+        delay(150)
+        val pressed = sendMessage("/input/Voice", listOf(Value.IntValue(1)))
+        delay(150)
+        val released = sendMessage("/input/Voice", listOf(Value.IntValue(0)))
+        return reset && pressed && released
+    }
+
     fun sendMessage(address: String, values: List<Value>): Boolean {
         val packet = buildMessage(address, values)
         val fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -199,12 +212,12 @@ internal class OscService(
 
     private fun buildMessage(address: String, values: List<Value>): ByteArray {
         val out = ArrayList<Byte>(64)
-        fun writeBytes(bytes: ByteArray) {
+        fun writeString(text: String) {
+            val bytes = text.encodeToByteArray()
             for (byte in bytes) out.add(byte)
-            val pad = (4 - bytes.size % 4) % 4
-            repeat(pad) { out.add(0) }
+            // OSC 字符串必须以 NUL 结尾并补齐 4 字节；长度刚好为 4 的倍数时也要补满 4 个 0
+            repeat(4 - (bytes.size % 4)) { out.add(0) }
         }
-        fun writeString(text: String) = writeBytes(text.encodeToByteArray())
         fun writeInt(value: Int) {
             out.add(((value ushr 24) and 0xFF).toByte())
             out.add(((value ushr 16) and 0xFF).toByte())

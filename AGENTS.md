@@ -9,7 +9,10 @@
 - 产品名 **VRC Panel**：SteamVR 悬浮面板 + 桌面配置面板，提供 VRChat 好友位置浏览、一键加入/邀请、模型与 OSC 换装预设。
 - 插件 id `vrc-panel`、包根 `moe.lolosia.vrcpanel`、Gradle 工程名 `vrc-panel`、版本 `0.1.0`；`@UiApi` id `vrcpanel`；配置 section `vrcpanel`。
 - 形态：**C/C++ 混合 + OpenVR** 的 Keel 工程：K/N 插件 + Compose wasmJs 控制面板 + `keel-plugin-webview` 通用 WebView2 壳 + 原生 DLL `vrcp_engine.dll`（OpenVR 悬浮窗 / RmlUi 离屏渲染 / VR 输入）。
-  - 当前阶段无 VR / 不开游戏时，`vrcp_engine.dll` 用同一套 RmlUi 数据模型与动作协议打开 **Win32 + D3D11 桌面预览窗口**，临时替代 OpenVR 悬浮窗；它不是 Keel 控制面板（控制面板仍是 Compose wasmJs，负责登录、2FA、设置与状态）。
+  - `vrcp_engine.dll` 支持两种显示模式（设置 `displayMode`）：
+    - `openvr`：创建 SteamVR Dashboard 悬浮窗（Add-ons 入口，激光指针可交互）与 HMD 跟随悬浮窗（只读展示），RmlUi 渲染到 D3D11 离屏纹理后以 `TextureType_DirectX` 提交 `IVROverlay`。
+    - `window`：用同一套 RmlUi 数据模型与动作协议打开 **Win32 + D3D11 桌面预览窗口**；无 VR 时使用，也是 OpenVR 启动失败（SteamVR 未启动 / 头显未连接 / 初始化失败）时插件的自动回退。
+    - 两者都不是 Keel 控制面板（控制面板仍是 Compose wasmJs，负责登录、2FA、设置与状态）。
 - 交付形态：单 exe `VrcPanel.exe`（`appId = "Keel"`、`dataMode = USERDATA`，数据根 `%LOCALAPPDATA%\Keel`）；另支持 `Keel.exe --plugins plugins` 目录模式。
 - 长驻边界：
   - `native/`：OpenVR Overlay（Dashboard / HMD / 手腕 / 全局快捷键 action manifest）、RmlUi(D3D11 离屏) 渲染、VR 指针/手柄输入；不认知 VRChat API。
@@ -63,12 +66,24 @@ doc/                   需求文档.md、项目记忆.md
 
 - Kotlin 模型唯一真源：`core/src/commonMain/kotlin/moe/lolosia/vrcpanel/model/`（`VrcPanelSettings`、`VrcPanelSnapshot`、`OutfitStateDto`、`OscParamView`、`OscPresetView`、`PresetRef`、`SavePresetRequest`），端口 `port/VrcPanelPort.kt`，UI 契约 `api/VrcPanelUiApi.kt`。
 - C ABI 唯一来源：`native/include/vrcp_engine.h`（`vrcp_config`、`vrcp_engine_start/stop/is_running/last_error`、`vrcp_ui_*`）；改字段先改头文件，再同步 `native/src/vrcp_engine.cpp`、`native/src/vrcp_internal.h` 与插件侧封装。宽字段靠前，总大小保持 8 字节倍数，字符串定长 UTF-8，错误统一“返回码 + `vrcp_engine_last_error()`”。
-- RmlUi 数据模型 / action 命名（`native/ui/panel.rml` 与 `native/src/vrcp_ui.cpp`、`keel-plugin-vrcpanel/.../EngineApi.kt` 必须同步维护）：
+- RmlUi 面板公共代码在 `native/src/vrcp_panel.{h,cpp}`（字体、模型绑定、文档装载、动作回调），桌面窗口 `native/src/vrcp_ui.cpp` 与 OpenVR 悬浮窗 `native/src/vrcp_openvr.cpp` 共用；改面板/模型只改公共代码与 `native/ui/`。
+- RmlUi 数据模型 / action 命名（`native/ui/panel.rml` 与 `native/src/vrcp_panel.cpp`、`keel-plugin-vrcpanel/.../EngineApi.kt` 必须同步维护）：
   - 模型 `main` 标量：`account`、`status`、`summary`、`notice`、`footer`、`emptyTitle`、`emptyDesc`；布尔：`loading`、`hasNotice`、`hasRows`、`empty`；数组：`instances`。
   - 行结构 `vrcp_instance_row`：`key`（主动作参数）、`title`、`meta`、`friends`、`primary_action`/`primary_label`、`secondary_action`/`secondary_label`/`secondary_arg`。按钮文案与动作由行自带，RML 只绑定字段，方便好友页/换装页/后续页面复用同一列表。
-  - 动作（`data-event-click="action('name', arg)"` → `vrcp_ui_action_callback`）：`refresh`、`join`（arg=location）、`request-invite`（arg=userId）、`show-friends`、`show-outfits`、`save-preset`、`apply-preset`（arg=presetId）、`delete-preset`（arg=presetId）。
+  - 动作（`data-event-click="action('name', arg)"` → `vrcp_ui_action_callback`）：`refresh`、`join`（arg=location）、`request-invite`（arg=userId）、`show-friends`、`show-outfits`、`save-preset`、`apply-preset`（arg=presetId）、`delete-preset`（arg=presetId）、`toggle-mute`、`apply-preset-index`（arg=0/1/2，取当前模型按保存顺序的预设）。
+  - 径向轮盘（`native/ui/wheel.rml` / `wheel.rcss`，上下文与数据模型均名 `wheel`，512×512 透明纹理）：字段 `label0`~`label7`、`active0`~`active7`、`centerLabel`；扇区编号 0=右、逆时针每 45° 一个（1=右上、2=上、3=左上、4=左、5=左下、6=下、7=右下）。扇区文案/动作/参数只在 `vrcp_panel.cpp` 的 `kWheelSectors` 维护，默认：右=静音（`toggle-mute`）、右上/左上/左下=预设 1/2/3（`apply-preset-index`）、上=保存穿着、左=刷新好友、下=换装页、右下=好友页；中心死区松手取消，`centerLabel` 仅在高亮时显示扇区名（无高亮时为空，中心容器用 flex 居中）。光标元素 `#cursor` 由 `PanelSession::SetWheelCursor(nx, ny)` 按归一化位移改 `left/top`（最大半径 120px，停在扇区按钮内侧不挡文字）。RCSS 的 `rgba()` 第 4 个参数是 0~255 整数（写小数会导致透明/不渲染）。
   - 所有文本按 UTF-8 字节截断后再写入 C ABI（避免截断半个中文字符）；RmlUi 只在窗口线程访问，跨线程模型更新经 `TouchModel()` + `WM_APP` 唤醒合并。
+- OpenVR 悬浮窗约定（`native/src/vrcp_openvr.cpp`）：
+  - `openvr_api.dll` 运行时从设置 `openvr_dll` 或注册表 / SteamVR 安装目录动态加载，不硬链接；`VR_InitInternal2` 使用 `VRApplication_Overlay`，初始化前先检查 `VR_IsRuntimeInstalled`/`VR_IsHmdPresent`。
+  - Dashboard 悬浮窗 key `moe.lolosia.vrcpanel.main`（`CreateDashboardOverlay`，输入方式 Mouse + `SendVRDiscreteScrollEvents`，鼠标坐标左下原点转 RmlUi 左上原点，Dashboard 宽度为 HMD 基准宽度 × 2）；HMD 悬浮窗 key `moe.lolosia.vrcpanel.hmd`（仅 `overlay_enabled` 非 0 时创建，相对 HMD，位移 `overlay_offset_x/y`、距离 `overlay_distance`、宽度 `1.25m * overlay_scale`、透明度 `overlay_opacity`）；轮盘悬浮窗 key `moe.lolosia.vrcpanel.wheel`（`wheel_enabled` 非 0 时创建，透明预乘 alpha 纹理，`VROverlayFlags_IsPremultiplied`，按住动作时用 `SetOverlayTransformAbsolute` 放到 HMD 前方 0.62m）。不自动调用 `ShowDashboard`，入口常驻 SteamVR Dashboard → Add-ons → VRC Panel。
+  - 左 X 轮盘输入走 OpenVR Input：启动时把动作清单写到 `dataDir/openvr/vrcp_actions.json` 与 `vrcp_bindings_oculus_touch.json`（默认绑定 `/user/hand/left/input/x/click` → `/actions/vrcp/in/OpenWheel`），调用 `IVRInput::SetActionManifestPath` 并在每帧 `UpdateActionState/GetDigitalActionData`。**SteamVR 不支持 Overlay 拦截发给 VRChat 的按键**，用户必须先在 VRChat 的控制器绑定中解绑左 X 静音；轮盘选择在松手时经 `vrcp_ui_action_callback` 派发。手柄位移用按下时的左手柄位置作原点、HMD **Yaw 平面**（世界竖直向上 + 水平右向）投影，不跟随视线俯仰/横滚；轮盘位置/朝向只在按下第一帧按当时 HMD 视线设置一次（之后固定在世界空间，按住期间不再跟随头部）：`HorizonLockedBasis` 地平线锁定公告板（朝向 `forward = HMD 前向全量`，低头/抬头都在视野内；`right = normalize(forward × 世界 up)` 保持水平、不随歪头 Roll 倾斜；`up = right × forward`），位置 = HMD 位置 + `forward × 0.62m` + `up × (-0.02m)`。光标偏移 = 位移投影 + 手柄朝向（前向 `-Z`）在轮盘平面上的变化量（相对按下瞬间，增益 `kWheelAimGainMeters = 0.16m`），再限幅到 0.15m；位移上限 0.15m（0.06m 以内为死区），超出后把原点向手柄方向拖动（指针贴边，往回 0.15m 即可回死区）。VRChat 的 OSC 输入按钮按 Int 1/0 处理：静音发送 `/input/Voice` Int 0 → 150ms → 1 → 150ms → 0（先复位再 0→1 触发切换，已真机验证可切换静音），需要 VRChat 设置「切换语音（Toggle Voice）」开启（本机注册表 `VRC_INPUT_TALK_TOGGLE=1`）。
+  - 离屏纹理 `DXGI_FORMAT_R8G8B8A8_UNORM`，渲染用 `RenderInterface_DX11::Clear/BeginFrame/EndFrame`，仅在模型变化、输入事件或 RmlUi 要求动画更新时重绘。
+  - 诊断：`dataDir/openvr.log` 记录初始化/纹理/显示/轮盘展开与选择事件；环境变量 `VRCP_OVERLAY_DUMP=1` 时导出 `dataDir/overlay-preview.bmp` 与 `overlay-wheel-preview.bmp`（32 位 BMP）用于无头显核对渲染。
+  - 入口缩略图 `native/ui/icon.png`（随 `copyNativeUi` 进入插件资源，缺失时 SteamVR 显示默认占位）。
+- `vrcp_engine_start` 初始化失败时必须先 join 失败线程再返回错误，避免插件紧接着回退 `window` 模式时撞上 `VRCP_E_ALREADY_RUNNING`；失败原因始终写入 `vrcp_engine_last_error()`，插件在 `overlayError` 展示并回退桌面窗口。
+- 外部链接（`vrchat://launch`）必须经 `explorer.exe`（shell）转发打开，不要直接 `ShellExecuteW(url)`：直接打开会让 VRChat 成为 `keel-host` 的子进程，停止/重启调试宿主（进程树清理）时会把运行中的游戏一起结束。
 - 换装数据：预设保存在 `dataDir/osc-presets.json`（按 `avatarId` 归属，记录 `lastUsed`），不改 VRChat 自身配置；VRChat 生成的 `Avatars/<avtr>.json` 带 UTF-8 BOM，解析前必须去掉；`/avatar/change` 回调需在 OSC 接收协程内**顺序 await** 完成模型加载，再处理后续参数回显，避免清空刚收到的参数值。
+- OSC 编码：地址与类型标签字符串必须以 NUL 结尾并补齐到 4 字节边界；长度恰好是 4 的倍数时仍须补满 4 个 0（`/input/Voice` 长 12 字节，曾因只补 0 个 0 漏掉 NUL 导致 VRChat 收不到；`/input/Jump`、`/input/QuickMenuToggleLeft`、`/chatbox/input` 长度非 4 倍数而侥幸正常）。Kotlin 与任何测试脚本都要用 `repeat(4 - bytes.size % 4) { add(0) }`。
 - 修改 `@UiApi` / DTO / C ABI 时，同步更新 `ui/` 适配器、插件 service、本文档与 `doc/项目记忆.md`。
 
 ## 5. 构建与验证
@@ -87,8 +102,8 @@ doc/                   需求文档.md、项目记忆.md
 ```
 
 - 改代码至少跑对应 `keelRun` 冒烟；改 C ABI 必须真实调用一次；改面板必须验证 WebView2 页面 RPC；改原生渲染必须真机（SteamVR）验证。
-- 环境：JDK 21、Visual Studio 18（BuildTools + Community）、CMake（VS 自带）、WebView2 Runtime、SteamVR；Node/pnpm 由 wasm 构建自动使用。
-- 本机工具链注意：`cmake` 不在 PATH，`native/build.gradle.kts` 已自动回退到 VS 自带路径。
+- 环境：JDK 21、Visual Studio（2022 Community 或 18）、CMake、WebView2 Runtime、SteamVR；Node/pnpm 由 wasm 构建自动使用。
+- 本机工具链注意：`native/build.gradle.kts` 会把候选 Visual Studio 生成器与当前 `cmake --help` 支持的生成器取交集（本机 PATH 的 CMake 3.31.5 不支持 `Visual Studio 18 2026`，自动落到 `Visual Studio 17 2022`）；也可用 `-Pnative.cmake=...` / `-Pnative.generator=...` 覆盖。`keelRun` 不带 `-Pkeel.run.serveMs=...` 时保持运行，带 8000 会在 8 秒后自动退出。
 - 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`、`work/`、`release/`。
 
 ## 6. 代码风格
@@ -105,4 +120,4 @@ doc/                   需求文档.md、项目记忆.md
 
 - [doc/需求文档.md](doc/需求文档.md)
 - [doc/项目记忆.md](doc/项目记忆.md)
-- 参考工程：`F:\Develop\Kotlin\ovr-translate`（Keel OpenVR 混合工程模板）、`F:\Develop\Kotlin\keel\keel-template-ui`、`F:\Develop\Kotlin\lolosia-keel-plugins`（Keel 插件约定）、`F:\Develop\Kotlin\lolosia-backend`（RmlUi 实现与代码规则参考，非 Keel 工程）
+- 参考工程：`E:\Dev\Kotlin\ovr-translate`（Keel OpenVR 混合工程模板）、`E:\Dev\Kotlin\keel\keel-template-ui`、`E:\Dev\Kotlin\lolosia-keel-plugins`（Keel 插件约定）、`E:\Dev\Kotlin\lolosia-backend`（RmlUi 实现与代码规则参考，非 Keel 工程）

@@ -1,0 +1,47 @@
+<rml>
+<head>
+	<title>VRC Panel Wheel</title>
+	<!--STYLE-->
+</head>
+<body data-model="wheel">
+	<div class="wheel">
+		<div class="ring"></div>
+		<div class="center">
+			<div class="center-label">{{ centerLabel }}</div>
+		</div>
+		<div class="sector pos-0">
+			<div class="glow" data-if="active0"></div>
+			<div class="sector-label">{{ label0 }}</div>
+		</div>
+		<div class="sector pos-1">
+			<div class="glow" data-if="active1"></div>
+			<div class="sector-label">{{ label1 }}</div>
+		</div>
+		<div class="sector pos-2">
+			<div class="glow" data-if="active2"></div>
+			<div class="sector-label">{{ label2 }}</div>
+		</div>
+		<div class="sector pos-3">
+			<div class="glow" data-if="active3"></div>
+			<div class="sector-label">{{ label3 }}</div>
+		</div>
+		<div class="sector pos-4">
+			<div class="glow" data-if="active4"></div>
+			<div class="sector-label">{{ label4 }}</div>
+		</div>
+		<div class="sector pos-5">
+			<div class="glow" data-if="active5"></div>
+			<div class="sector-label">{{ label5 }}</div>
+		</div>
+		<div class="sector pos-6">
+			<div class="glow" data-if="active6"></div>
+			<div class="sector-label">{{ label6 }}</div>
+		</div>
+		<div class="sector pos-7">
+			<div class="glow" data-if="active7"></div>
+			<div class="sector-label">{{ label7 }}</div>
+		</div>
+		<div class="cursor" id="cursor"></div>
+	</div>
+</body>
+</rml>

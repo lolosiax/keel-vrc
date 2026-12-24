@@ -147,6 +147,12 @@ internal class OutfitService(
         return error
     }
 
+    /** 当前模型按保存顺序的第 index 个预设 id（从 0 开始），不存在时返回 null。 */
+    suspend fun presetIdByIndex(index: Int): String? = mutex.withLock {
+        if (index < 0) return@withLock null
+        presets.filter { it.avatarId == avatarId }.getOrNull(index)?.id
+    }
+
     suspend fun applyPreset(presetId: String): String {
         val error = mutex.withLock {
             val preset = presets.firstOrNull { it.id == presetId } ?: return@withLock "预设不存在"

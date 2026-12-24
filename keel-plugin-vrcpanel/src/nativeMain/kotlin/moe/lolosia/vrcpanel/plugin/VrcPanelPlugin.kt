@@ -76,6 +76,8 @@ class VrcPanelPlugin : Plugin {
     @Volatile
     private var overlayError = ""
     @Volatile
+    private var activeDisplayMode = "window"
+    @Volatile
     private var sessionSaved = false
     @Volatile
     private var apiReachable = false
@@ -125,7 +127,13 @@ class VrcPanelPlugin : Plugin {
                 previous.windowWidth != settings.windowWidth ||
                 previous.windowHeight != settings.windowHeight ||
                 previous.fontPath != settings.fontPath ||
-                previous.overlayEnabled != settings.overlayEnabled
+                previous.overlayEnabled != settings.overlayEnabled ||
+                previous.wheelEnabled != settings.wheelEnabled ||
+                previous.overlayOffsetX != settings.overlayOffsetX ||
+                previous.overlayOffsetY != settings.overlayOffsetY ||
+                previous.overlayDistance != settings.overlayDistance ||
+                previous.overlayScale != settings.overlayScale ||
+                previous.overlayOpacity != settings.overlayOpacity
             if (engineChanged) {
                 engine?.stop()
                 startEngine()
@@ -293,7 +301,7 @@ class VrcPanelPlugin : Plugin {
         startEngine()
         startOsc()
         ctx.scope.launch(ctx.dispatchers.io) { bootstrap() }
-        Log.info("VRC Panel 已启用（桌面预览窗口模式）")
+        Log.info("VRC Panel 已启用（显示模式：$activeDisplayMode）")
     }
 
     override fun onDisable() {
@@ -421,13 +429,37 @@ class VrcPanelPlugin : Plugin {
         }
         engine = api
         api.bindActions()
+        val wantsOpenVr = settings.displayMode.equals("openvr", ignoreCase = true)
         val code = api.start(settings, dataDir, uiDir)
-        if (code != 0) {
-            overlayError = api.lastError().ifBlank { "启动桌面窗口失败（code=$code）" }
-            Log.warn("启动原生窗口失败：$overlayError")
-        } else {
+        if (code == 0) {
             overlayError = ""
-            Log.info("桌面预览窗口已启动：${settings.windowWidth}x${settings.windowHeight}")
+            activeDisplayMode = if (wantsOpenVr) "openvr" else "window"
+            if (wantsOpenVr) {
+                Log.info("SteamVR 悬浮窗已启动")
+            } else {
+                Log.info("桌面预览窗口已启动：${settings.windowWidth}x${settings.windowHeight}")
+            }
+            scheduleUiSync()
+            return
+        }
+        val startupError = api.lastError().ifBlank { "启动原生引擎失败（code=$code）" }
+        if (wantsOpenVr) {
+            // SteamVR 未启动 / 头显未连接 / 初始化失败时回退桌面预览窗口，保证好友面板仍可用
+            Log.warn("OpenVR 悬浮窗启动失败：$startupError；回退桌面预览窗口")
+            val fallbackCode = api.start(settings.copy(displayMode = "window"), dataDir, uiDir)
+            if (fallbackCode == 0) {
+                activeDisplayMode = "window"
+                overlayError = "SteamVR 悬浮窗不可用：$startupError（已回退桌面预览窗口）"
+                Log.info("已回退到桌面预览窗口：${settings.windowWidth}x${settings.windowHeight}")
+            } else {
+                activeDisplayMode = "none"
+                overlayError = startupError
+                Log.warn("回退桌面预览窗口也失败：${api.lastError()}")
+            }
+        } else {
+            activeDisplayMode = "none"
+            overlayError = startupError
+            Log.warn("启动原生窗口失败：$overlayError")
         }
         scheduleUiSync()
     }
@@ -503,7 +535,8 @@ class VrcPanelPlugin : Plugin {
                 )
             }
             api.setNotice(buildNotice())
-            api.setFooter("桌面预览窗口 · $oscStatus · 由 vrcp_engine.dll 渲染")
+            val modeLabel = if (activeDisplayMode == "openvr") "SteamVR 悬浮窗" else "桌面预览窗口"
+            api.setFooter("$modeLabel · $oscStatus · 由 vrcp_engine.dll 渲染")
             api.setLoading(loading)
             api.setInstances(rows)
         }
@@ -552,6 +585,12 @@ class VrcPanelPlugin : Plugin {
             "save-preset" -> {
                 savePresetNow("")
             }
+            "toggle-mute" -> {
+                toggleMute()
+            }
+            "apply-preset-index" -> {
+                applyPresetByIndex(item.arg)
+            }
             "apply-preset" -> {
                 applyPresetNow(item.arg)
             }
@@ -580,6 +619,41 @@ class VrcPanelPlugin : Plugin {
         }
         scheduleUiSync()
         return error
+    }
+
+    /** 轮盘右方向：通过 VRChat OSC `/input/Voice` 脉冲切换静音。 */
+    private suspend fun toggleMute() {
+        val service = osc
+        if (service == null) {
+            lastError = "OSC 服务尚未就绪"
+            noticeText = ""
+            scheduleUiSync()
+            return
+        }
+        if (service.toggleMute()) {
+            lastError = ""
+            noticeText = "已通过 OSC 切换静音"
+            Log.info("OSC 静音切换已发送：/input/Voice 1 → 0")
+        } else {
+            lastError = "OSC 静音切换发送失败：${service.lastError.ifBlank { "请确认游戏内已开启 OSC" }}"
+            noticeText = ""
+            Log.warn("OSC 静音切换发送失败：${service.lastError}")
+        }
+        scheduleUiSync()
+    }
+
+    /** 轮盘「预设 N」：取当前模型第 index 个预设并应用。 */
+    private suspend fun applyPresetByIndex(rawIndex: String): String {
+        val index = rawIndex.toIntOrNull() ?: return "无效的预设序号"
+        val service = outfitService ?: return "换装服务尚未就绪"
+        val presetId = service.presetIdByIndex(index)
+        if (presetId == null) {
+            lastError = "当前模型没有第 ${index + 1} 个预设"
+            noticeText = ""
+            scheduleUiSync()
+            return lastError
+        }
+        return applyPresetNow(presetId)
     }
 
     private suspend fun applyPresetNow(presetId: String): String {
@@ -717,10 +791,15 @@ class VrcPanelPlugin : Plugin {
 
     @OptIn(ExperimentalForeignApi::class)
     private fun openExternalUrl(url: String): Boolean = memScoped {
-        val buffer = allocArray<UShortVar>(url.length + 1)
-        for (index in url.indices) buffer[index] = url[index].code.toUShort()
-        buffer[url.length] = 0u
-        val handle = ShellExecuteW(null, null, buffer, null, null, SW_SHOWNORMAL)
+        fun wide(text: String): CPointer<UShortVar> {
+            val buffer = allocArray<UShortVar>(text.length + 1)
+            for (index in text.indices) buffer[index] = text[index].code.toUShort()
+            buffer[text.length] = 0u
+            return buffer
+        }
+        // 通过已有 shell（explorer.exe）转发协议链接：新进程由 explorer 启动，
+        // 避免 VRChat 成为 keel-host 的子进程，停止/重启插件宿主时被进程树清理连带结束。
+        val handle = ShellExecuteW(null, null, wide("explorer.exe"), wide(url), null, SW_SHOWNORMAL)
         handle != null && handle.toLong() > 32
     }
 

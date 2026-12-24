@@ -52,7 +52,7 @@ typedef struct vrcp_config {
     int32_t display_mode;        /* VRCP_DISPLAY_* */
     int32_t window_width;        /* 桌面窗口逻辑宽度（dp），<=0 用默认 1120 */
     int32_t window_height;       /* 桌面窗口逻辑高度（dp），<=0 用默认 760 */
-    int32_t reserved;            /* 对齐保留，填 0 */
+    int32_t wheel_enabled;       /* 非 0 启用左 X 径向轮盘（需在 SteamVR 中解绑 VRChat 的左 X 静音） */
     double overlay_offset_x;     /* HMD 坐标系左右偏移（米） */
     double overlay_offset_y;     /* HMD 坐标系上下偏移（米） */
     double overlay_distance;     /* 到头显距离（米） */
