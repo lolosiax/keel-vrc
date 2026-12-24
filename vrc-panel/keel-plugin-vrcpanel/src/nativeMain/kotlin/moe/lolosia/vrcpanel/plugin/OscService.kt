@@ -124,36 +124,44 @@ internal class OscService(
         return reset && pressed && released
     }
 
-    fun sendMessage(address: String, values: List<Value>): Boolean {
-        val packet = buildMessage(address, values)
+    fun sendMessage(address: String, values: List<Value>): Boolean = sendBatch(listOf(address to values))
+
+    /** 复用同一个 UDP socket 依次发出多条消息；表情追踪转发批量发送时避免逐条创建 socket。 */
+    fun sendBatch(entries: List<Pair<String, List<Value>>>): Boolean {
+        if (entries.isEmpty()) return true
         val fd = socket(AF_INET, SOCK_DGRAM, 0)
         if (fd.toLong() < 0) {
             lastError = "创建 OSC 发送 socket 失败"
             return false
         }
         try {
-            val sent = memScoped {
+            return memScoped {
                 val destination = alloc<sockaddr_in>()
                 memset(destination.ptr, 0, sizeOf<sockaddr_in>().convert())
                 destination.sin_family = AF_INET.convert()
                 destination.sin_port = htons(port.toShort()).toUShort()
                 destination.sin_addr.S_un.S_addr = inet_addr(host).convert()
-                packet.usePinned { pinned ->
-                    sendto(
-                        fd,
-                        pinned.addressOf(0),
-                        packet.size,
-                        0,
-                        destination.ptr.reinterpret(),
-                        sizeOf<sockaddr_in>().toInt(),
-                    )
+                var ok = true
+                for ((address, values) in entries) {
+                    val packet = buildMessage(address, values)
+                    val sent = packet.usePinned { pinned ->
+                        sendto(
+                            fd,
+                            pinned.addressOf(0),
+                            packet.size,
+                            0,
+                            destination.ptr.reinterpret(),
+                            sizeOf<sockaddr_in>().toInt(),
+                        )
+                    }
+                    if (sent < 0) {
+                        lastError = "OSC 发送失败：$address"
+                        ok = false
+                        break
+                    }
                 }
+                ok
             }
-            if (sent < 0) {
-                lastError = "OSC 发送失败"
-                return false
-            }
-            return true
         } finally {
             closesocket(fd)
         }

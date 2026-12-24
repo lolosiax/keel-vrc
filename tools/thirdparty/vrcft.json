@@ -1,0 +1,9 @@
+{
+  "name": "VRCFaceTracking",
+  "version": "5.1.1.0",
+  "url": "https://github.com/benaclejames/VRCFaceTracking/releases/download/5.1.1.0/VRCFaceTracking_5.1.1.0_x64.msix",
+  "sha256": "ecca131ff8218612fffa0d3d9f6b3dd95fa1ae98de786914f2935d5a191acc49",
+  "size": 67074035,
+  "license": "Apache-2.0",
+  "notes": "官方自包含 MSIX（内含 .NET 7 与 Windows App SDK 运行时）；vrc-vrcft 把它嵌入插件资源并在插件启用时释放启动，不依赖系统安装的 VRCFT。"
+}

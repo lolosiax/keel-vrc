@@ -7,9 +7,10 @@
 
 ## 0. 项目定位
 
-- 产品名 **VRC VRCFT**：VRC Panel 的扩展插件，后续接入 VRCFT 表情追踪并复用 VRC Panel 的 OSC 通道与当前模型状态。
+- 产品名 **VRC VRCFT**：VRC Panel 的扩展插件，把官方 VRCFaceTracking 运行时**内嵌在插件包里**：启用时从资源释放并启动内嵌 `VRCFaceTracking.exe`，自动分配本机 OSC 端口并写入其配置，再把收到的表情参数经 `vrc-panel-api` 复用 VRC Panel 的 OSC 通道转发给 VRChat，并展示当前模型状态。
+- 不依赖用户另行安装 VRCFT；追踪模块（如 Pico4SAFT）与设置仍沿用 `%APPDATA%\VRCFaceTracking`（`CustomLibs` / `LocalSettings.json`），即内嵌进程会读取该配置目录，属预期行为。
 - 插件 id `vrc-vrcft`、包根 `moe.lolosia.vrcft`、Gradle 路径前缀 `:vrc-vrcft:`（模块 `:vrc-vrcft:core`、`:vrc-vrcft:ui`、`:vrc-vrcft:keel-plugin-vrc-vrcft`）、版本 `0.1.0`；`@UiApi` id `vrcft`；配置 section `vrcft`。
-- 形态：**纯桌面面板**的 Keel 插件：K/N 插件 + Compose wasmJs 控制面板（由 `keel-plugin-webview` 通用 WebView2 壳托管），当前无 `native/` 模块。
+- 形态：**纯桌面面板**的 Keel 插件：K/N 插件（`nativeMain` 使用 `platform.posix` 做 UDP socket、`platform.windows` 启动/结束子进程）+ Compose wasmJs 控制面板（由 `keel-plugin-webview` 通用 WebView2 壳托管），当前无 `native/` C++ 模块。
 - 交付形态：`.keel` 插件包（`keelPackage` / `keelPackageRelease`），由 Keel 加载器与 `vrc-panel` 同进程加载；`plugin.json` 声明 `requires = ["vrc-panel"]`，依赖 vrc-panel 先启用。
 - 跨插件契约：同仓工程依赖 `api(project(":vrc-panel:vrc-panel-api"))`（目录 `vrc-panel/keel-plugin-vrcpanel/api`，由 `vrc-panel` 经 `@PublicApi` 机制生成）；外部独立插件消费发布坐标 `moe.lolosia.keel:vrc-panel-api:0.3.0-SNAPSHOT`。通过生成的 `context.vrcPanelPlugin` / `context.vrcPanelPluginOrNull` 调用。
 - 长驻边界：
@@ -23,9 +24,14 @@
 vrc-vrcft/                            （总仓 keel-vrc 下的插件组目录，Gradle 前缀 :vrc-vrcft:）
 ├── core/                             纯 KMP 共享模型 DTO、VrcftPort、@UiApi 契约（无平台 API、无 Compose）
 ├── ui/                               Compose Multiplatform 控制面板（jvm + wasmJs；浏览器直开用 Mock）
-├── keel-plugin-vrc-vrcft/            唯一 @KeelPluginMain 入口 + plugin.json + UI 资源打包
+├── keel-plugin-vrc-vrcft/            唯一 @KeelPluginMain 入口 + plugin.json + UI/VRCFT 资源打包
+│   └── src/nativeMain/kotlin/        VrcftPlugin、VrcftOscReceiver（UDP 收包）、OscPacket（OSC 解析）、
+│                                     VrcftRuntime（内嵌进程启动/控制/停止）、VrcftSettingsFile（VRCFT 端口配置写入/恢复）
 ├── AGENTS.md / README.md
 └── doc/                              项目记忆
+
+keel-vrc/
+└── tools/thirdparty/                 vrcft.json（版本/URL/SHA-256）、fetch-vrcft.ps1（下载、校验、解压到 .cache）
 ```
 
 硬性边界：
@@ -50,7 +56,15 @@ vrc-vrcft/                            （总仓 keel-vrc 下的插件组目录�
 - `plugin.json`：`id = "vrc-vrcft"`、`abiVersion = 1`、`entry = "keel_plugin_worker_main"`、`lib.mingwX64 = "lib/mingwX64/keel_plugin_vrc_vrcft.dll"`、`resources = "resources/"`、`requires = ["vrc-panel"]`。
 - UI：`@UiApi("vrcft")` 的 suspend service；`onLoad` 里 `context.ui.register(UiPage(id="main", title="VRC VRCFT", order=40, entry="index.html"))` + `context.ui.provide(VrcftUiDispatcher(service))`；`onDisable` 反向 `unprovide("vrcft")` + `unregister("main")`。
 - `@UiApi` 方法必须 `suspend`、0 或 1 个参数、不能 nullable / 泛型 / 直接集合；返回 `String` 时空串表示成功、非空为可展示错误。
-- 配置：section `vrcft`，经 `context.config.read/write` + `save()` 持久化到 `config/plugins/vrc-vrcft.yaml`；不要自建用户目录。
+- 配置：section `vrcft`，仅字段 `enabled`（默认 `false`），经 `context.config.read/write` + `save()` 持久化到 `config/plugins/vrc-vrcft.yaml`；不要自建用户目录。端口不暴露给用户，全部由插件自动分配。
+- 内嵌 VRCFT 运行时：
+  - 资源：`copyVrcft` 把 `.cache/thirdparty/vrcft/5.1.1.0/runtime` 复制到 `build/generated/pluginResources/vrcft/`，打包进 `.keel` 的 `resources/vrcft/`；运行时用 `ctx.onWorker { ctx.materialize("vrcft") }` 释放到 Keel 缓存目录，再启动其中的 `VRCFaceTracking.exe`。
+  - 端口：每次启用先以 `port = 0` 启动 `VrcftOscReceiver`（系统分配本机 UDP 端口，`boundPort` 为实际端口），再用 `VrcftOscReceiver.allocateLoopbackPort()` 分配 VRCFT 的 `OSCInPort`；不占用 VRChat 的 9000/9001，也无需用户配置。
+  - 配置写入：`VrcftSettingsFile.applyPorts(outPort, inPort)` 读 `%APPDATA%\VRCFaceTracking\VRCFaceTracking\ApplicationData\LocalSettings.json`（保留其它键），写入 `OSCOutPort` / `OSCInPort`（字符串形式的数字）与 `OSCAddress = "\"127.0.0.1\""`，并返回原值备份；`VrcftRuntime.stop()` 结束进程后只恢复这三个键，保留 VRCFT 运行期间写入的其它设置。
+  - 子进程：`CreateProcessW` 启动 `VRCFaceTracking.exe`（工作目录为释放目录）；`GetExitCodeProcess == STILL_ACTIVE` 判断存活；停止时 `TerminateProcess` + 最多等 3 秒 + `CloseHandle`。用户手动关闭窗口时由轮询发现并清理状态。
+  - 控制消息：轮询期间把 vrc-panel 的 `avatarId()` 以 `/avatar/change`（String）发给 VRCFT 的 `OSCInPort`，让 VRCFT 按其模型参数表映射参数地址；若启动 8 秒后仍无数据包，则发一次 `/vrcft/settings/forceRelevant`（`T`）兜底。
+- 转发：`VrcftOscReceiver` 收 UDP 单条或 `#bundle`（含嵌套），`OscPacket` 只解析 `/avatar/parameters/` 下的单值 `f`/`i`/`T`/`F`/`s` 消息，多值结构消息与其它地址忽略；约每 20ms 合并同地址最新值，经 `vrcPanelPlugin.sendOscMessages(...)` 批量发出。未启用或未连接 vrc-panel 时不启动运行时与监听。
+- 插件源码位于 `src/nativeMain/kotlin/`（因使用平台 API）；`commonMain` 只留 `plugin.json` 资源。`kotlin.sourceSets.all` 开启 `ExperimentalForeignApi` opt-in。
 - PublicApi 使用：
   - `context.vrcPanelPluginOrNull` / `context.vrcPanelPlugin` 等目录查找**只能在插件 Worker 线程**调用（`onEnable` 或 `ctx.onWorker { }`）；在 IO 协程里直接调用会触发 `HostLink` 非 Worker 线程告警并走阻塞兜底。
   - 取到代理后，`avatarId()`、`sendOscMessages(...)` 等 `suspend` 方法自身走异步桥，可在 IO 协程中轮询。
@@ -63,7 +77,10 @@ vrc-vrcft/                            （总仓 keel-vrc 下的插件组目录�
 ## 4. 数据契约
 
 - Kotlin 模型唯一真源：`core/src/commonMain/kotlin/moe/lolosia/vrcft/model/`（`VrcftSettings`、`VrcftSnapshot`）；端口 `port/VrcftPort.kt`；UI 契约 `api/VrcftUiApi.kt`（`@UiApi("vrcft")`）。
+  - `VrcftSettings`：`enabled`。
+  - `VrcftSnapshot`：`enabled`、`panelAvailable`、`avatarId`、`status`、`lastError`、`runtimeRunning`、`runtimePid`、`listening`、`listenPort`（实际分配端口）、`packetsReceived`、`lastPacketAgeMs`（-1 表示从未收到）、`parameterCount`、`parametersReceived`、`parametersForwarded`、`recentParameters`（最近 12 条 `名称=值` 摘要）。
 - 跨插件输入契约来自 `vrc-panel-api`：`VrcPanelOscKind`、`VrcPanelOscMessage`（`moe.lolosia.vrcpanel.api`）与镜像类型 `moe.lolosia.vrcpanel.plugin.VrcPanelPlugin`；不要在本插件重复定义，也不要在源码里复制其镜像。
+- 上游 VRCFT 输出的 `/avatar/parameters/` 地址按原样转发（直通）；参数重映射由 VRCFT 自身按其模型参数表完成，本插件不复制表达式映射表。
 - 修改 `@UiApi` / DTO 时，同步更新 `ui/` 适配器、插件 service、本文档与 `doc/项目记忆.md`。
 
 ## 5. 构建与验证（从总仓根 `keel-vrc/` 执行）
@@ -84,8 +101,10 @@ vrc-vrcft/                            （总仓 keel-vrc 下的插件组目录�
 - `runPluginFile` 指向 `rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")`，并且 `keelPrepareRun` 显式 `dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")`，不会用到过期上游包。
 - 配置阶段 `keel-plugin-gradle-plugin` 可能提示 `plugin.json 的 requires 里有未登记的能力：vrc-panel`：这是其内置能力映射表不含第三方插件 id 所致；`runPluginFile` 已提供同仓 `.keel`，不影响运行。
 - `keelRun` 不带 `-Pkeel.run.serveMs=...` 时保持运行；带 `9000` 会在 9 秒后自动退出。
-- 改代码至少跑对应 `keelRun` 冒烟，确认日志出现 `已连接 VRC Panel 插件` 与 `WebView 窗口已启动：pages=vrc-panel/main, vrc-vrcft/main`。
-- 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`。
+- 内嵌运行时前置：`keelPackage` / `keelPrepareRun` 会先跑 `fetchVrcft`（`tools/thirdparty/fetch-vrcft.ps1`）与 `copyVrcft`。脚本按 `tools/thirdparty/vrcft.json` 固定版本 5.1.1.0 下载官方 MSIX 并校验 SHA-256，解压到 `.cache/thirdparty/vrcft/5.1.1.0/runtime`（已在缓存时直接复用；下载慢可设 `HTTPS_PROXY`）。`.keel` 含 `resources/vrcft/` 后约 74MB。
+- 改代码至少跑对应 `keelRun` 冒烟，确认日志出现 `已连接 VRC Panel 插件`、`WebView 窗口已启动：pages=vrc-panel/main, vrc-vrcft/main`；启用后还应出现 `内嵌 VRCFT 已启动：PID=...，OSC 输出→127.0.0.1:<自动端口>`、`收到 VRCFT 首包` 与退出时的 `内嵌 VRCFT 已停止（PID=...）`。
+- 端到端冒烟：把 `vrc-vrcft/keel-plugin-vrc-vrcft/build/keel-run/config/plugins/vrc-panel.yaml` 的 `oscPort` 临时指向本机空闲端口（如 9005），向 vrc-panel 监听端口 9001 发送 `/avatar/change avtr_...`（模拟 VRChat），在 9005 监听确认内嵌 VRCFT 输出的 `/avatar/parameters/...` 已转发；退出后确认 `%APPDATA%\VRCFaceTracking\...\LocalSettings.json` 的 `OSCOutPort`/`OSCInPort` 已恢复原值（内容等价即可，重写后为紧凑 JSON 无 BOM）且没有残留 `VRCFaceTracking.exe`。测完把 `oscPort` 改回 9000。
+- 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`、`.cache/`。
 
 ## 6. 代码风格
 

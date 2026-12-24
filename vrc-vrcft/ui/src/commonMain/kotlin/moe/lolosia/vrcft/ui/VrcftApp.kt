@@ -26,14 +26,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.lolosia.vrcft.model.VrcftSettings
 import moe.lolosia.vrcft.model.VrcftSnapshot
 import moe.lolosia.vrcft.port.VrcftPort
 
-/** 控制面板：展示与 VRC Panel 的桥接状态并提供基础开关与终端入口。 */
+/** 控制面板：展示内嵌 VRCFT 运行时与 VRC Panel 桥接状态，并提供启用开关。 */
 @Composable
 fun VrcftApp(port: VrcftPort) {
     var snapshot by remember { mutableStateOf(VrcftSnapshot()) }
@@ -68,7 +67,7 @@ fun VrcftApp(port: VrcftPort) {
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "VRC Panel 扩展 · 经 vrc-panel-api（@PublicApi）复用 VRC Panel 的 OSC 与模型状态",
+                text = "VRC Panel 扩展 · 内嵌 VRCFaceTracking 运行时，接收表情参数并经 VRC Panel 转发给 VRChat",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -89,6 +88,37 @@ fun VrcftApp(port: VrcftPort) {
             StatusRow("VRC Panel 桥接", if (snapshot.panelAvailable) "可用" else "不可用")
             StatusRow("当前模型", snapshot.avatarId.ifBlank { "—" })
             StatusRow("状态", snapshot.status.ifBlank { "—" })
+            StatusRow(
+                "内嵌 VRCFT",
+                if (snapshot.runtimeRunning) "运行中 · PID ${snapshot.runtimePid}" else "未运行",
+            )
+            StatusRow(
+                "OSC 监听",
+                if (snapshot.listening) "127.0.0.1:${snapshot.listenPort}" else "未监听",
+            )
+            StatusRow(
+                "数据包",
+                if (snapshot.packetsReceived == 0L) {
+                    "尚未收到"
+                } else {
+                    "${snapshot.packetsReceived} 个 · ${formatAge(snapshot.lastPacketAgeMs)}前"
+                },
+            )
+            StatusRow(
+                "表情参数",
+                "${snapshot.parameterCount} 个 · 已转发 ${snapshot.parametersForwarded} 次",
+            )
+            if (snapshot.recentParameters.isNotEmpty()) {
+                Text(
+                    text = "最近参数",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = snapshot.recentParameters.joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (snapshot.lastError.isNotBlank()) {
                 Text(
                     text = snapshot.lastError,
@@ -116,14 +146,20 @@ fun VrcftApp(port: VrcftPort) {
                     onCheckedChange = { enabled = it },
                 )
                 Column {
-                    Text("启用 VRCFT 表情转发", style = MaterialTheme.typography.bodyMedium)
+                    Text("启用内嵌 VRCFT 与表情转发", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "后续接入 VRCFT 模块进程与表情映射数据",
+                        text = "从 keel 包内释放并启动 VRCFaceTracking，自动分配本机端口并写入其配置",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+            Text(
+                text = "追踪模块与 VRCFT 设置仍读取 %APPDATA%\\VRCFaceTracking；" +
+                    "停止或禁用时会结束内嵌进程并恢复原先的 OSC 端口配置。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     enabled = !busy,
@@ -179,4 +215,10 @@ private fun StatusRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyMedium,
         )
     }
+}
+
+private fun formatAge(ageMs: Long): String = when {
+    ageMs < 0 -> "从未"
+    ageMs < 1000 -> "${ageMs}ms"
+    else -> "${ageMs / 1000}s"
 }

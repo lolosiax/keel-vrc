@@ -333,7 +333,7 @@ class VrcPanelPlugin : Plugin {
     @PublicApi
     suspend fun sendOscMessages(messages: List<VrcPanelOscMessage>): String {
         val service = osc ?: return "OSC 服务尚未启动"
-        for (message in messages) {
+        val entries = messages.map { message ->
             val value = when (message.kind) {
                 VrcPanelOscKind.BOOL -> OscService.Value.BoolValue(message.boolValue)
                 VrcPanelOscKind.INT -> OscService.Value.IntValue(message.intValue)
@@ -345,11 +345,9 @@ class VrcPanelPlugin : Plugin {
             } else {
                 "/avatar/parameters/${message.address}"
             }
-            if (!service.sendMessage(address, listOf(value))) {
-                return service.lastError.ifBlank { "OSC 发送失败：$address" }
-            }
+            address to listOf(value)
         }
-        return ""
+        return if (service.sendBatch(entries)) "" else service.lastError.ifBlank { "OSC 发送失败" }
     }
 
     private fun applyAuthOutcome(outcome: VrcApi.Outcome): String {
