@@ -56,3 +56,7 @@ include(":vrc-translate:core")
 include(":vrc-translate:ui")
 include(":vrc-translate:native")
 include(":vrc-translate:keel-plugin-vrc-translate")
+
+// ovr-mock-plugin：开发调试用 OpenVR 运行时模拟器（mock openvr_api.dll + 键鼠虚拟手柄）
+include(":ovr-mock-plugin:native")
+include(":ovr-mock-plugin:keel-plugin-ovr-mock")
