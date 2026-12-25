@@ -21,4 +21,7 @@ interface VrcftUiApi {
 
     /** 请求打开 keel 控制台；空串表示成功。 */
     suspend fun openConsole(): String
+
+    /** 官方模块库操作：refresh / install|<id> / uninstall|<id> / rate|<id>|<1-5>；空串表示已受理。 */
+    suspend fun moduleAction(command: String): String
 }

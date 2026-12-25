@@ -1,6 +1,8 @@
 package moe.lolosia.vrcft.plugin
 
 import kotlin.concurrent.Volatile
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.round
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -11,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
@@ -23,6 +26,7 @@ import moe.lolosia.keel.ui.UiPage
 import moe.lolosia.vrcft.api.VrcftUiApi
 import moe.lolosia.vrcft.api.VrcftUiDispatcher
 import moe.lolosia.vrcft.model.VrcftParameterValue
+import moe.lolosia.vrcft.model.VrcftRegistryState
 import moe.lolosia.vrcft.model.VrcftSettings
 import moe.lolosia.vrcft.model.VrcftSnapshot
 import moe.lolosia.vrcpanel.api.VrcPanelOscKind
@@ -86,6 +90,16 @@ class VrcftPlugin : Plugin {
     @Volatile
     private var hostLogFile = ""
     @Volatile
+    private var moduleImageFile = ""
+    @Volatile
+    private var cachedModuleImages: Map<String, String> = emptyMap()
+    @Volatile
+    private var registryFile = ""
+    @Volatile
+    private var registryCommandFile = ""
+    @Volatile
+    private var registryUploadsDir = ""
+    @Volatile
     private var logBuffer: List<String> = emptyList()
     private var installer: VrcftDotnetInstaller? = null
     private var runtimeStartedAt: TimeMark? = null
@@ -145,6 +159,8 @@ class VrcftPlugin : Plugin {
                 recentParameters = recentLines,
                 parameters = allValues,
                 logs = logs,
+                moduleImages = loadModuleImages(liveRuntime != null),
+                registry = loadRegistry(liveRuntime != null),
             )
         }
 
@@ -167,6 +183,29 @@ class VrcftPlugin : Plugin {
                 )
                 ""
             }.getOrElse { it.message ?: "打开终端失败" }
+        }
+
+        @OptIn(ExperimentalEncodingApi::class)
+        override suspend fun moduleAction(command: String): String {
+            val text = command.trim()
+            if (text.isEmpty()) return "命令为空"
+            if (runtime?.isRunning() != true) return "内嵌 VRCFT 未运行"
+            val path = registryCommandFile
+            if (path.isBlank()) return "模块库通道尚未就绪"
+            VrcftTextFile.mkdirs(path.substringBeforeLast('\\'))
+            if (text.startsWith(UPLOAD_ZIP_PREFIX)) {
+                val parts = text.split('|', limit = 3)
+                if (parts.size < 3) return "安装包数据不完整"
+                val name = sanitizeZipName(parts[1])
+                val bytes = runCatching { Base64.Default.decode(parts[2]) }.getOrElse { return "安装包解码失败" }
+                val uploads = registryUploadsDir
+                if (uploads.isBlank()) return "上传目录尚未就绪"
+                VrcftTextFile.mkdirs(uploads)
+                val zipPath = "$uploads\\$name"
+                if (!VrcftTextFile.writeBytes(zipPath, bytes)) return "写入安装包失败"
+                return if (VrcftTextFile.writeText(path, "installzip|$zipPath")) "" else "写入模块库命令失败"
+            }
+            return if (VrcftTextFile.writeText(path, text)) "" else "写入模块库命令失败"
         }
     }
 
@@ -196,6 +235,11 @@ class VrcftPlugin : Plugin {
         provisioningProgress = -1
         runtimeDir = ""
         hostLogFile = ""
+        moduleImageFile = ""
+        cachedModuleImages = emptyMap()
+        registryFile = ""
+        registryCommandFile = ""
+        registryUploadsDir = ""
         logBuffer = emptyList()
         dotnetLabel = VrcftDotnet.findInstalled(ctx.dataDir)?.let { runtimeLabel(it) }
             ?: "未检测到 .NET ${VrcftDotnet.RUNTIME_MAJOR} 运行时（启用后自动下载 ${VrcftDotnet.RUNTIME_VERSION}）"
@@ -427,12 +471,21 @@ class VrcftPlugin : Plugin {
         }
         receiver = nextReceiver
         val logFile = "$dir\\vrcft-host.log"
+        val imageDir = "$dir\\module-images"
+        val registryDir = "$dir\\registry"
         hostLogFile = logFile
+        moduleImageFile = "$imageDir\\module-images.txt"
+        cachedModuleImages = emptyMap()
+        registryFile = "$registryDir\\registry.json"
+        registryCommandFile = "$registryDir\\registry-command.txt"
+        registryUploadsDir = "$registryDir\\uploads"
         val nextRuntime = VrcftRuntime(
             dotnetExe = installed.dotnetExe,
             hostDllPath = "$dir\\${VrcftDotnet.HOST_DLL}",
             logFile = logFile,
             workingDir = dir,
+            imageDir = imageDir,
+            registryDir = registryDir,
             outPort = outPort,
             inPort = inPort,
         )
@@ -581,6 +634,48 @@ class VrcftPlugin : Plugin {
         }
     }
 
+    /** 拖入的 zip 文件名只保留安全字符，避免写到缓存目录之外。 */
+    private fun sanitizeZipName(raw: String): String {
+        val base = raw.substringAfterLast('\\').substringAfterLast('/')
+            .filter { it.isLetterOrDigit() || it in "._-()[] " }
+            .trim()
+            .ifBlank { "module.zip" }
+        return if (base.endsWith(".zip", ignoreCase = true)) base else "$base.zip"
+    }
+
+    /** 读取宿主 RegistryBridge 写出的官方模块库状态；文件缺失/解析失败时保持加载中。 */
+    private fun loadRegistry(running: Boolean): VrcftRegistryState {
+        if (!running) return VrcftRegistryState(loading = false)
+        val path = registryFile
+        if (path.isBlank()) return VrcftRegistryState(loading = false)
+        val text = VrcftTextFile.readText(path, 2 * 1024 * 1024)
+            ?: return VrcftRegistryState(loading = true)
+        return runCatching {
+            REGISTRY_JSON.decodeFromString(VrcftRegistryState.serializer(), text)
+        }.getOrElse { VrcftRegistryState(loading = true) }
+    }
+
+    /** 读取宿主导出的模块图片清单（模块名|base64）；只在首次可用时读盘并缓存。 */
+    private fun loadModuleImages(running: Boolean): Map<String, String> {
+        if (!running) return emptyMap()
+        val cached = cachedModuleImages
+        if (cached.isNotEmpty()) return cached
+        val path = moduleImageFile
+        if (path.isBlank()) return emptyMap()
+        val text = VrcftTextFile.readText(path, 8 * 1024 * 1024) ?: return emptyMap()
+        val parsed = text.lineSequence()
+            .mapNotNull { line ->
+                val separator = line.indexOf('|')
+                if (separator <= 0) return@mapNotNull null
+                val name = line.substring(0, separator).trim()
+                val image = line.substring(separator + 1).trim()
+                if (name.isEmpty() || image.isEmpty()) null else name to image
+            }
+            .toMap()
+        if (parsed.isNotEmpty()) cachedModuleImages = parsed
+        return parsed
+    }
+
     private fun runtimeLabel(install: VrcftDotnet.Install): String =
         if (install.local) "本地安装 .NET ${install.version}" else "系统 .NET ${install.version}"
 
@@ -632,6 +727,8 @@ class VrcftPlugin : Plugin {
         private const val HOST_LOG_TAIL_LINES = 120
         private const val INSTALLER_POLL_MS = 200u
         private const val PROVISION_RETRY_MS = 15_000L
+        private const val UPLOAD_ZIP_PREFIX = "uploadzip|"
+        private val REGISTRY_JSON = Json { ignoreUnknownKeys = true }
 
         val PAGE = UiPage(
             id = "main",

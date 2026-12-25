@@ -44,4 +44,8 @@ data class VrcftSnapshot(
     val parameters: List<VrcftParameterValue> = emptyList(),
     /** 最近日志（插件事件 + VRCFT 运行时日志尾部）。 */
     val logs: List<String> = emptyList(),
+    /** 追踪模块自带的图片（模块名 → base64 PNG），对应原生主页卡片左侧的 StaticImages。 */
+    val moduleImages: Map<String, String> = emptyMap(),
+    /** 官方模块库列表与安装状态。 */
+    val registry: VrcftRegistryState = VrcftRegistryState(),
 )

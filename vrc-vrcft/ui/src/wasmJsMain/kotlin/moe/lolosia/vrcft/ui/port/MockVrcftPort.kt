@@ -41,4 +41,6 @@ class MockVrcftPort : VrcftPort {
     }
 
     override suspend fun openConsole(): String? = null
+
+    override suspend fun moduleAction(command: String): String? = null
 }

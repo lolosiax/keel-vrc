@@ -20,4 +20,9 @@ class WasmVrcftPort(private val api: VrcftUiApi) : VrcftPort {
         runCatching { api.openConsole() }
             .getOrElse { it.message ?: "请求失败" }
             .takeIf { it.isNotBlank() }
+
+    override suspend fun moduleAction(command: String): String? =
+        runCatching { api.moduleAction(command) }
+            .getOrElse { it.message ?: "请求失败" }
+            .takeIf { it.isNotBlank() }
 }

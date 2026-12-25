@@ -34,10 +34,11 @@ internal object VrcftTextFile {
         }
     }
 
-    fun writeText(path: String, text: String): Boolean {
+    fun writeText(path: String, text: String): Boolean = writeBytes(path, text.encodeToByteArray())
+
+    fun writeBytes(path: String, bytes: ByteArray): Boolean {
         val file = fopen(path, "wb") ?: return false
         try {
-            val bytes = text.encodeToByteArray()
             if (bytes.isEmpty()) return true
             val written = bytes.usePinned { pinned ->
                 fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file).toInt()

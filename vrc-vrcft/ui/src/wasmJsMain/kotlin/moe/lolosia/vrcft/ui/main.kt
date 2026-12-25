@@ -29,7 +29,9 @@ fun main() {
     } else {
         MockVrcftPort()
     }
-    MainScope().launch {
+    val scope = MainScope()
+    installZipDropHandler(port, scope)
+    scope.launch {
         // 先载入字体再建 Compose 视口，避免首帧先画默认字体再闪换字体。
         val fontFamily = if (transportAvailable) loadSystemFont() else null
         ComposeViewport(document.body!!) {

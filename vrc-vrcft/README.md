@@ -2,17 +2,17 @@
 
 > keel-vrc 总仓中的 `vrc-vrcft/` 插件；系列说明见 [../README.md](../README.md)。
 
-VRC Panel 的扩展插件（产品名 **VRC VRCFT**）：通过**薄 C# 无头宿主**加载官方 `VRCFaceTracking.Core.dll` 提供表情追踪，不加载官方 WinUI 界面、也不弹出任何原生窗口；控制面板统一放在 Keel 控制台（按 VRCFT 结构分为主页 / 参数 / 输出 / 设置）。启用时自动分配本机 OSC 端口，把收到的表情参数经同仓 `vrc-panel-api`（`@PublicApi` 的 `:vrc-panel:vrc-panel-api` 工程）复用 VRC Panel 的 OSC 通道转发给 VRChat。无需用户另行安装 VRCFT；目标机缺失 .NET 10 运行时时，插件会自动下载安装固定版本运行时后再启动宿主。
+VRC Panel 的扩展插件（产品名 **VRC VRCFT**）：通过**薄 C# 无头宿主**加载官方 `VRCFaceTracking.Core.dll` 提供表情追踪，不加载官方 WinUI 界面、也不弹出任何原生窗口；控制面板统一放在 Keel 控制台（按 VRCFT 结构分为主页 / 输出 / 官方模块库 / 追踪设置，支持官方模块库在线安装与把模块 `.zip` 拖入窗口安装）。启用时自动分配本机 OSC 端口，把收到的表情参数经同仓 `vrc-panel-api`（`@PublicApi` 的 `:vrc-panel:vrc-panel-api` 工程）复用 VRC Panel 的 OSC 通道转发给 VRChat。无需用户另行安装 VRCFT；目标机缺失 .NET 10 运行时时，插件会自动下载安装固定版本运行时后再启动宿主。
 
 ## 功能
 
 - 作为独立 Keel 插件 `vrc-vrcft` 加载，`requires = ["vrc-panel"]`。
 - 启用时检测本机 .NET 10 运行时：优先使用系统/环境变量中的安装，其次使用插件 `dataDir/dotnet` 下已安装的本地运行时；都没有时自动下载校验官方 `dotnet-runtime-10.0.16-win-x64.zip` 并解压到 `dataDir/dotnet`。下载/安装期间主页显示“正在等待运行时下载”与进度，完成后自动启动宿主并进入正常主界面。
 - 用 `dotnet.exe VrcftHost.dll`（`CREATE_NO_WINDOW`，无窗口）启动薄宿主，宿主只加载 `VRCFaceTracking.Core.dll`：复用官方的追踪模块加载（`%APPDATA%\VRCFaceTracking\CustomLibs`，含 Pico4SAFT 等）、参数映射、OSC 收发与校准配置。
-- 自动分配两个本机空闲 UDP 端口：一个给插件监听（VRCFT 的 `OSCOutPort`），一个给宿主的 `OSCInPort`；启动前写入 `%APPDATA%\VRCFaceTracking\VRCFaceTracking\ApplicationData\LocalSettings.json`，停止后恢复原值。
+- 自动分配两个本机空闲 UDP 端口：一个给插件监听（VRCFT 的 `OSCOutPort`），一个给宿主的 `OSCInPort`；通过启动参数只在宿主进程内存覆盖，不读写 `LocalSettings.json`，默认客户端的 `9000` / `9001` / `127.0.0.1` 保持不变。
 - 轮询 VRC Panel 的当前模型 id，以 `/avatar/change` 转给宿主，让其按模型参数表映射参数地址（8 秒未解析到表情参数时发一次 `/vrcft/settings/forceRelevant` 兜底）。
 - 接收宿主的 UDP OSC（单条或 `#bundle`），只保留 `/avatar/parameters/` 下的单值参数，约每 20ms 合并同地址最新值后经 `vrcPanelPlugin.sendOscMessages(...)` 批量转发给 VRChat（默认 `127.0.0.1:9000`）。
-- 控制面板页「VRC VRCFT」：左侧导航分主页 / 参数 / 输出 / 设置，展示桥接状态、当前模型、宿主 PID、.NET 运行时、OSC 监听、数据包与参数统计、全部参数当前值、插件事件与运行时日志；`vrc-panel` 缺席或未启用时降级显示。
+- 控制面板页「VRC VRCFT」：仿 VRCFT WinUI 布局（紧凑图标侧栏 + 页面大标题），分主页 / 输出 / 官方模块库 / 追踪设置；主页展示模块卡片（含模块图标）、OSC状态、模型状态，官方模块库支持浏览/安装/更新/卸载/评分，也可把模块 `.zip` 直接拖入窗口安装；`vrc-panel` 缺席或未启用时降级显示。
 
 ## 架构
 

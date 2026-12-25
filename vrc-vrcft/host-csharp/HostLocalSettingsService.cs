@@ -21,10 +21,44 @@ internal sealed class HostLocalSettingsService : ILocalSettingsService
     private Dictionary<string, object> _settings = new();
     private bool _loaded;
 
-    public HostLocalSettingsService()
+    // OSC 端口只在宿主进程内存里覆盖，不写回 LocalSettings.json，避免改动默认客户端的端口设置
+    private readonly int? _overrideOutPort;
+    private readonly int? _overrideInPort;
+    private readonly string _overrideAddress;
+
+    public HostLocalSettingsService(int? overrideOutPort = null, int? overrideInPort = null, string overrideAddress = null)
     {
         _folder = Path.Combine(VRCFaceTracking.Utils.PersistentDataDirectory, FolderName);
+        _overrideOutPort = overrideOutPort;
+        _overrideInPort = overrideInPort;
+        _overrideAddress = overrideAddress;
     }
+
+    private bool TryReadOverride<T>(string key, out T value)
+    {
+        if (key == "OSCOutPort" && _overrideOutPort.HasValue)
+        {
+            value = (T)(object)_overrideOutPort.Value;
+            return true;
+        }
+        if (key == "OSCInPort" && _overrideInPort.HasValue)
+        {
+            value = (T)(object)_overrideInPort.Value;
+            return true;
+        }
+        if (key == "OSCAddress" && !string.IsNullOrEmpty(_overrideAddress))
+        {
+            value = (T)(object)_overrideAddress;
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    private bool IsOverriddenKey(string key) =>
+        (key == "OSCOutPort" && _overrideOutPort.HasValue)
+        || (key == "OSCInPort" && _overrideInPort.HasValue)
+        || (key == "OSCAddress" && !string.IsNullOrEmpty(_overrideAddress));
 
     public async Task PreloadAsync()
     {
@@ -51,6 +85,7 @@ internal sealed class HostLocalSettingsService : ILocalSettingsService
 
     public async Task<T> ReadSettingAsync<T>(string key, T defaultValue = default, bool forceLocal = false)
     {
+        if (TryReadOverride(key, out T overridden)) return overridden;
         await EnsureLoadedAsync();
         string raw = null;
         lock (_gate)
@@ -73,6 +108,7 @@ internal sealed class HostLocalSettingsService : ILocalSettingsService
 
     public async Task SaveSettingAsync<T>(string key, T value, bool forceLocal = false)
     {
+        if (IsOverriddenKey(key)) return;
         await EnsureLoadedAsync();
         var serialized = await Json.StringifyAsync(value);
         lock (_gate)

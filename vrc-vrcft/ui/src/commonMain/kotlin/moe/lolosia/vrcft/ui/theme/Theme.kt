@@ -7,28 +7,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 
+// 接近 WinUI 3 深色主题的中性灰配色，贴近 VRCFT 原生界面观感
 private val VrcftColorScheme = darkColorScheme(
-    primary = Color(0xFFB388FF),
-    onPrimary = Color(0xFF1A0B2E),
-    primaryContainer = Color(0xFF33235A),
-    onPrimaryContainer = Color(0xFFEBDDFF),
+    primary = Color(0xFF60CDFF),
+    onPrimary = Color(0xFF00293A),
+    primaryContainer = Color(0xFF1F3A4A),
+    onPrimaryContainer = Color(0xFFD6F1FF),
 
     secondary = Color(0xFF4FC3B8),
     onSecondary = Color(0xFF04211E),
     secondaryContainer = Color(0xFF123B37),
     onSecondaryContainer = Color(0xFFC9F1EC),
 
-    background = Color(0xFF0D0F14),
-    onBackground = Color(0xFFE7EAF0),
+    background = Color(0xFF202020),
+    onBackground = Color(0xFFFFFFFF),
 
-    surface = Color(0xFF151821),
-    onSurface = Color(0xFFE7EAF0),
+    surface = Color(0xFF2B2B2B),
+    onSurface = Color(0xFFFFFFFF),
 
-    surfaceVariant = Color(0xFF1D222D),
-    onSurfaceVariant = Color(0xFF9AA4B5),
+    surfaceVariant = Color(0xFF333333),
+    onSurfaceVariant = Color(0xFFB3B3B3),
 
-    outline = Color(0xFF2C3340),
-    outlineVariant = Color(0xFF202531),
+    outline = Color(0xFF3D3D3D),
+    outlineVariant = Color(0xFF4A4A4A),
 
     error = Color(0xFFE05D5D),
     onError = Color(0xFF1A0A0A),

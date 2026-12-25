@@ -29,11 +29,12 @@ internal class VrcftRuntime(
     private val hostDllPath: String,
     val logFile: String,
     private val workingDir: String,
+    private val imageDir: String,
+    private val registryDir: String,
     val outPort: Int,
     val inPort: Int,
 ) {
     private var handle: HANDLE? = null
-    private var configBackup: VrcftSettingsFile.Backup? = null
 
     @Volatile
     var pid: Int = 0
@@ -42,18 +43,11 @@ internal class VrcftRuntime(
     @Volatile
     private var launched: Boolean = false
 
-    /** 启动内嵌 VRCFT 宿主；成功返回空串，失败返回可展示错误。 */
+    /** 启动内嵌 VRCFT 宿主；成功返回空串，失败返回可展示错误。不修改 VRCFT 的 LocalSettings.json。 */
     fun start(): String {
         if (launched) return ""
-        val (backup, error) = VrcftSettingsFile.applyPorts(outPort, inPort)
-        if (backup == null || error.isNotBlank()) return error.ifBlank { "写入 VRCFT 配置失败" }
-        configBackup = backup
         val launchError = launchProcess()
-        if (launchError.isNotBlank()) {
-            VrcftSettingsFile.restore(backup)
-            configBackup = null
-            return launchError
-        }
+        if (launchError.isNotBlank()) return launchError
         launched = true
         return ""
     }
@@ -81,9 +75,6 @@ internal class VrcftRuntime(
             Log.info("内嵌 VRCFT 已停止（PID=$pid）")
         }
         pid = 0
-        val backup = configBackup
-        configBackup = null
-        if (backup != null) VrcftSettingsFile.restore(backup)
     }
 
     /** 把当前模型 id 作为 `/avatar/change` 发给 VRCFT，让其按模型参数表映射参数名。 */
@@ -103,7 +94,8 @@ internal class VrcftRuntime(
         val startup = alloc<STARTUPINFOW>()
         startup.cb = sizeOf<STARTUPINFOW>().toUInt()
         val info = alloc<PROCESS_INFORMATION>()
-        val commandLine = "\"$dotnetExe\" \"$hostDllPath\" --log-file \"$logFile\""
+        val commandLine = "\"$dotnetExe\" \"$hostDllPath\" --log-file \"$logFile\" --image-dir \"$imageDir\"" +
+            " --registry-dir \"$registryDir\" --out-port $outPort --in-port $inPort --address 127.0.0.1"
         val ok = CreateProcessW(
             lpApplicationName = dotnetExe.wcstr.ptr,
             lpCommandLine = commandLine.wcstr.ptr,

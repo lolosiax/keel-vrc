@@ -14,4 +14,7 @@ interface VrcftPort {
 
     /** 失败返回可展示错误，成功返回 null。 */
     suspend fun openConsole(): String?
+
+    /** 官方模块库操作：refresh / install|<id> / uninstall|<id> / rate|<id>|<1-5>；失败返回可展示错误。 */
+    suspend fun moduleAction(command: String): String?
 }
