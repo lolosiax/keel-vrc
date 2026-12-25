@@ -193,13 +193,13 @@ private fun StatusDot(active: Boolean, label: String) {
 private fun StatusBar(snapshot: TranslationSnapshot) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         StatusCard(
-            title = "OpenVR 悬浮窗",
+            title = "VRC Panel 悬浮窗",
             value = when {
-                snapshot.overlayConnected -> "已注入"
+                snapshot.overlayConnected -> "已注册"
                 snapshot.overlayError.isNotBlank() -> "未连接"
                 else -> "等待中"
             },
-            detail = snapshot.overlayError.ifBlank { "SteamVR Overlay" },
+            detail = snapshot.overlayError.ifBlank { "通用 overlay surface" },
             ok = snapshot.overlayConnected,
             failed = snapshot.overlayError.isNotBlank(),
             modifier = Modifier.weight(1f),
@@ -270,55 +270,52 @@ private fun SettingsPanel(
     settings: TranslationSettings,
     onChange: (TranslationSettings) -> Unit,
 ) {
-    SectionCard(title = "悬浮窗位置与样式") {
-        SliderRow(
-            label = "上下位置",
-            valueText = "${formatFixed2(settings.overlayOffsetY)} m",
-            value = settings.overlayOffsetY,
-            range = -1.2f..0.6f,
-            onChange = { onChange(settings.copy(overlayOffsetY = it)) },
-        )
-        SliderRow(
-            label = "左右位置",
-            valueText = "${formatFixed2(settings.overlayOffsetX)} m",
-            value = settings.overlayOffsetX,
-            range = -1.2f..1.2f,
-            onChange = { onChange(settings.copy(overlayOffsetX = it)) },
-        )
-        SliderRow(
-            label = "缩放",
-            valueText = "${formatFixed2(settings.overlayScale)}x",
-            value = settings.overlayScale,
-            range = 0.4f..2.0f,
-            onChange = { onChange(settings.copy(overlayScale = it)) },
-        )
-        SliderRow(
-            label = "远近",
-            valueText = "${formatFixed2(settings.overlayDistance)} m",
-            value = settings.overlayDistance,
-            range = 0.5f..3.0f,
-            onChange = { onChange(settings.copy(overlayDistance = it)) },
-        )
-        SliderRow(
-            label = "不透明度",
-            valueText = "${(settings.overlayOpacity * 100).roundToInt()}%",
-            value = settings.overlayOpacity,
-            range = 0.15f..1.0f,
-            onChange = { onChange(settings.copy(overlayOpacity = it)) },
-        )
-    }
-    Spacer(Modifier.height(12.dp))
     SectionCard(title = "采集与输出") {
+        Text(
+            text = "悬浮窗由 VRC Panel 承载，位置、距离、大小与透明度可在下方实时调节。",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         ToggleRow("系统音频翻译并显示到悬浮窗", settings.systemEnabled) {
             onChange(settings.copy(systemEnabled = it))
         }
         ToggleRow("麦克风翻译并输出 VRChat 聊天框", settings.micEnabled) {
             onChange(settings.copy(micEnabled = it))
         }
-        ToggleRow("注入 OpenVR 悬浮窗", settings.overlayEnabled) {
+        ToggleRow("显示翻译悬浮窗（由 VRC Panel 承载）", settings.overlayEnabled) {
             onChange(settings.copy(overlayEnabled = it))
         }
-        ToggleRow("启用 VRChat OSC", settings.oscEnabled) {
+        SliderRow(
+            label = "悬浮窗左右偏移（米）",
+            valueText = "${formatFixed2(settings.overlayOffsetX)} m",
+            value = settings.overlayOffsetX,
+            range = -1.5f..1.5f,
+        ) { onChange(settings.copy(overlayOffsetX = it)) }
+        SliderRow(
+            label = "悬浮窗上下偏移（米）",
+            valueText = "${formatFixed2(settings.overlayOffsetY)} m",
+            value = settings.overlayOffsetY,
+            range = -1.2f..1.2f,
+        ) { onChange(settings.copy(overlayOffsetY = it)) }
+        SliderRow(
+            label = "悬浮窗距离（米）",
+            valueText = "${formatFixed2(settings.overlayDistance)} m",
+            value = settings.overlayDistance,
+            range = 0.6f..3.0f,
+        ) { onChange(settings.copy(overlayDistance = it)) }
+        SliderRow(
+            label = "悬浮窗大小 / 宽度倍率",
+            valueText = "${formatFixed2(settings.overlayScale)}×",
+            value = settings.overlayScale,
+            range = 0.5f..2.0f,
+        ) { onChange(settings.copy(overlayScale = it)) }
+        SliderRow(
+            label = "悬浮窗不透明度",
+            valueText = formatFixed2(settings.overlayOpacity),
+            value = settings.overlayOpacity,
+            range = 0.1f..1.0f,
+        ) { onChange(settings.copy(overlayOpacity = it)) }
+        ToggleRow("把译文发送到 VRChat 聊天框（经 VRC Panel OSC）", settings.oscEnabled) {
             onChange(settings.copy(oscEnabled = it))
         }
         ChoiceRow(
@@ -339,14 +336,6 @@ private fun SettingsPanel(
             selected = settings.micTargetLanguage,
             onSelect = { onChange(settings.copy(micTargetLanguage = it)) },
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Field("OSC 主机", settings.oscHost, Modifier.weight(1.4f)) {
-                onChange(settings.copy(oscHost = it))
-            }
-            Field("OSC 端口", settings.oscPort.toString(), Modifier.weight(0.8f)) {
-                it.toIntOrNull()?.let { port -> onChange(settings.copy(oscPort = port)) }
-            }
-        }
     }
     Spacer(Modifier.height(12.dp))
     SectionCard(title = "大模型（AUTODL DeepSeek）") {
@@ -378,9 +367,6 @@ private fun SettingsPanel(
         }
         Field("Whisper 模型下载地址", settings.whisperModelUrl) {
             onChange(settings.copy(whisperModelUrl = it))
-        }
-        Field("openvr_api.dll（留空自动查找）", settings.openvrDll) {
-            onChange(settings.copy(openvrDll = it))
         }
         Text(
             text = "模型下载到插件数据目录的 whisper/ 目录；首次启动若不存在会自动下载。",

@@ -17,8 +17,6 @@ data class HistoryItem(
 @Serializable
 data class EngineStatus(
     val running: Boolean = false,
-    val overlayConnected: Boolean = false,
-    val overlayError: String = "",
     val systemCapturing: Boolean = false,
     val micCapturing: Boolean = false,
     val systemError: String = "",

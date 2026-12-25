@@ -10,7 +10,7 @@
     "mingwX64": "lib/mingwX64/keel_plugin_vrc_translate.dll"
   },
   "resources": "resources/",
-  "requires": [],
+  "requires": ["vrc-panel"],
   "authors": ["lolosia"],
-  "description": "基于 OpenVR 运行时的实时翻译系统"
+  "description": "基于 vrc-panel 悬浮 UI 与 OSC 通道的实时翻译系统"
 }

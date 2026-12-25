@@ -116,11 +116,6 @@ void ClearLastErrorText() {
     g_engine.last_error.clear();
 }
 
-void SetOverlayError(const std::string& text) {
-    std::lock_guard<std::mutex> lock(g_engine.status_lock);
-    g_engine.overlay_error = text;
-}
-
 void SetSystemError(const std::string& text) {
     std::lock_guard<std::mutex> lock(g_engine.status_lock);
     g_engine.system_error = text;
@@ -158,11 +153,23 @@ void AppendHistory(const std::string& channel,
                                        static_cast<ptrdiff_t>(g_engine.history.size() - kHistoryLimit));
         }
     }
-    BumpOverlayRevision();
 }
 
-void BumpOverlayRevision() {
-    g_engine.overlay_revision.fetch_add(1);
+bool HasChatboxCallback() {
+    std::lock_guard<std::mutex> lock(g_engine.chatbox_lock);
+    return g_engine.chatbox_callback != nullptr;
+}
+
+int32_t EmitChatbox(const std::string& text) {
+    ovrt_chatbox_callback callback = nullptr;
+    void* user = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_engine.chatbox_lock);
+        callback = g_engine.chatbox_callback;
+        user = g_engine.chatbox_user;
+    }
+    if (callback == nullptr) return OVRT_E_NOT_RUNNING;
+    return callback(user, text.c_str());
 }
 
 void EnqueueSegment(int32_t source, const std::string& wav_path, int32_t duration_ms) {
@@ -185,18 +192,11 @@ extern "C" {
 void ovrt_config_init(ovrt_config* config) {
     if (config == nullptr) return;
     memset(config, 0, sizeof(ovrt_config));
-    config->osc_port = 9000;
     config->system_enabled = 1;
     config->mic_enabled = 1;
-    config->overlay_enabled = 1;
     config->osc_enabled = 1;
     config->llm_timeout_ms = 60000;
     config->llm_temperature = 0.2;
-    config->overlay_offset_x = 0.0;
-    config->overlay_offset_y = -0.29;
-    config->overlay_distance = 1.35;
-    config->overlay_scale = 1.0;
-    config->overlay_opacity = 0.58;
 }
 
 void ovrt_config_set_text(ovrt_config* config, int32_t field, const char* value) {
@@ -211,12 +211,6 @@ void ovrt_config_set_text(ovrt_config* config, int32_t field, const char* value)
             break;
         case OVRT_CFG_WHISPER_MODEL:
             CopyField(config->whisper_model, sizeof(config->whisper_model), text);
-            break;
-        case OVRT_CFG_OPENVR_DLL:
-            CopyField(config->openvr_dll, sizeof(config->openvr_dll), text);
-            break;
-        case OVRT_CFG_OSC_HOST:
-            CopyField(config->osc_host, sizeof(config->osc_host), text);
             break;
         case OVRT_CFG_LLM_BASE_URL:
             CopyField(config->llm_base_url, sizeof(config->llm_base_url), text);
@@ -271,8 +265,6 @@ int32_t ovrt_engine_start(const ovrt_config* config) {
         g_engine.config.segment_dir[sizeof(g_engine.config.segment_dir) - 1] = '\0';
         g_engine.config.whisper_dir[sizeof(g_engine.config.whisper_dir) - 1] = '\0';
         g_engine.config.whisper_model[sizeof(g_engine.config.whisper_model) - 1] = '\0';
-        g_engine.config.openvr_dll[sizeof(g_engine.config.openvr_dll) - 1] = '\0';
-        g_engine.config.osc_host[sizeof(g_engine.config.osc_host) - 1] = '\0';
         g_engine.config.llm_base_url[sizeof(g_engine.config.llm_base_url) - 1] = '\0';
         g_engine.config.llm_path[sizeof(g_engine.config.llm_path) - 1] = '\0';
         g_engine.config.llm_api_key[sizeof(g_engine.config.llm_api_key) - 1] = '\0';
@@ -294,7 +286,6 @@ int32_t ovrt_engine_start(const ovrt_config* config) {
 
     {
         std::lock_guard<std::mutex> lock(g_engine.status_lock);
-        g_engine.overlay_error.clear();
         g_engine.system_error.clear();
         g_engine.mic_error.clear();
         g_engine.last_error.clear();
@@ -311,15 +302,13 @@ int32_t ovrt_engine_start(const ovrt_config* config) {
     g_engine.segments.store(0);
     g_engine.translations.store(0);
     g_engine.osc_sent.store(0);
-    g_engine.overlay_connected.store(false);
     g_engine.system_capturing.store(false);
     g_engine.mic_capturing.store(false);
-    BumpOverlayRevision();
 
     g_engine.running.store(true);
+    g_engine.generation.fetch_add(1);
     g_engine.system_thread = std::thread(SystemCaptureThreadMain);
     g_engine.mic_thread = std::thread(MicCaptureThreadMain);
-    g_engine.overlay_thread = std::thread(OverlayThreadMain);
     g_engine.pipeline_thread = std::thread(PipelineThreadMain);
     return OVRT_OK;
 }
@@ -329,6 +318,7 @@ int32_t ovrt_engine_stop(void) {
     if (!g_engine.running.load()) return OVRT_OK;
 
     g_engine.running.store(false);
+    g_engine.generation.fetch_add(1);
     g_engine.queue_cv.notify_all();
 
     auto join = [](std::thread& thread) {
@@ -336,7 +326,6 @@ int32_t ovrt_engine_stop(void) {
     };
     join(g_engine.system_thread);
     join(g_engine.mic_thread);
-    join(g_engine.overlay_thread);
     join(g_engine.pipeline_thread);
 
     {
@@ -346,7 +335,6 @@ int32_t ovrt_engine_stop(void) {
         }
         g_engine.queue.clear();
     }
-    g_engine.overlay_connected.store(false);
     g_engine.system_capturing.store(false);
     g_engine.mic_capturing.store(false);
     return OVRT_OK;
@@ -363,25 +351,21 @@ void ovrt_engine_update_config(const ovrt_config* config) {
     g_engine.config.segment_dir[sizeof(g_engine.config.segment_dir) - 1] = '\0';
     g_engine.config.whisper_dir[sizeof(g_engine.config.whisper_dir) - 1] = '\0';
     g_engine.config.whisper_model[sizeof(g_engine.config.whisper_model) - 1] = '\0';
-    g_engine.config.openvr_dll[sizeof(g_engine.config.openvr_dll) - 1] = '\0';
-    g_engine.config.osc_host[sizeof(g_engine.config.osc_host) - 1] = '\0';
     g_engine.config.llm_base_url[sizeof(g_engine.config.llm_base_url) - 1] = '\0';
     g_engine.config.llm_path[sizeof(g_engine.config.llm_path) - 1] = '\0';
     g_engine.config.llm_api_key[sizeof(g_engine.config.llm_api_key) - 1] = '\0';
     g_engine.config.llm_model[sizeof(g_engine.config.llm_model) - 1] = '\0';
     g_engine.config.proxy[sizeof(g_engine.config.proxy) - 1] = '\0';
     {
-        std::lock_guard<std::mutex> lock(g_engine.status_lock);
+        std::lock_guard<std::mutex> status_lock(g_engine.status_lock);
         g_engine.last_error.clear();
     }
-    BumpOverlayRevision();
 }
 
 const char* ovrt_engine_status_json(void) {
     static thread_local std::string buffer;
     json status;
     status["running"] = g_engine.running.load();
-    status["overlayConnected"] = g_engine.overlay_connected.load();
     status["systemCapturing"] = g_engine.system_capturing.load();
     status["micCapturing"] = g_engine.mic_capturing.load();
     status["segments"] = g_engine.segments.load();
@@ -390,7 +374,6 @@ const char* ovrt_engine_status_json(void) {
 
     {
         std::lock_guard<std::mutex> lock(g_engine.status_lock);
-        status["overlayError"] = g_engine.overlay_error;
         status["systemError"] = g_engine.system_error;
         status["micError"] = g_engine.mic_error;
         status["lastError"] = g_engine.last_error;
@@ -468,13 +451,11 @@ int32_t ovrt_download_file(const char* url,
     return code;
 }
 
-int32_t ovrt_osc_send_chatbox(const char* host,
-                              int32_t port,
-                              const char* text,
-                              int32_t immediate,
-                              int32_t sound) {
-    if (host == nullptr || text == nullptr || port <= 0) return OVRT_E_INVALID_ARG;
-    return OscSendChatbox(host, port, text, immediate != 0, sound != 0);
+int32_t ovrt_engine_set_chatbox_callback(ovrt_chatbox_callback callback, void* user_data) {
+    std::lock_guard<std::mutex> lock(g_engine.chatbox_lock);
+    g_engine.chatbox_callback = callback;
+    g_engine.chatbox_user = user_data;
+    return OVRT_OK;
 }
 
 }  // extern "C"

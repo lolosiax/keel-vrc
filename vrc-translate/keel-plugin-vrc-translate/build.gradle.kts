@@ -31,6 +31,8 @@ keel {
             compressionLevel = 19
             include("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
             include("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+            // 强依赖同仓 vrc-panel：单 exe 内嵌其 .keel，但不内嵌 ovr-mock-plugin
+            include(project(":vrc-panel:keel-plugin-vrcpanel"))
             windows {
                 productName = "OVR Translate"
                 fileDescription = "OVR Translate"
@@ -40,6 +42,15 @@ keel {
         // keelRun 也带上 console 与通用 WebView 壳插件，便于开发时查看
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+        // 强依赖同仓 vrc-panel；开发时同时加载 ovr-mock-plugin（仅 runPlugin，不进单 exe）
+        runPluginFile(
+            rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")
+                .absolutePath,
+        )
+        runPluginFile(
+            rootProject.file("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
+                .absolutePath,
+        )
     }
 }
 
@@ -66,6 +77,8 @@ kotlin {
             api(libs.keel.api)
             api(libs.keel.ui)
             implementation(project(":vrc-translate:core"))
+            // vrc-panel 通过 @PublicApi 暴露的契约镜像（VrcPanelPlugin / 访问器），vrc-panel 缺席时降级
+            api(project(":vrc-panel:vrc-panel-api"))
         }
         nativeMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
@@ -106,4 +119,17 @@ tasks.matching {
     it.name == "keelPackage" || it.name == "keelPackageRelease" || it.name == "keelPrepareRun"
 }.configureEach {
     dependsOn(copyNative, copyUi, copyWhisper)
+}
+
+// 联调依赖的 vrc-panel / ovr-mock-plugin .keel 来自同仓构建，先打包避免用到过期产物
+tasks.matching { it.name == "keelPrepareRun" }.configureEach {
+    dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")
+    dependsOn(":ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage")
+}
+
+// 单 exe 内嵌 vrc-panel，打包前确保其 .keel 已生成
+tasks.matching {
+    it.name == "keelExecutableMingwX64" || it.name == "keelPackage" || it.name == "keelPackageRelease"
+}.configureEach {
+    dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")
 }

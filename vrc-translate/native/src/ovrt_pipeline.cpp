@@ -86,15 +86,29 @@ ProcessResult RunProcess(const std::wstring& application,
         return result;
     }
 
+    std::thread stdout_reader(ReadPipeToString, stdout_read, std::ref(result.stdout_text));
     std::thread stderr_reader(ReadPipeToString, stderr_read, std::ref(result.stderr_text));
-    ReadPipeToString(stdout_read, result.stdout_text);
-    CloseHandle(stdout_read);
 
-    DWORD wait = WaitForSingleObject(process.hProcess, timeout_ms);
-    if (wait == WAIT_TIMEOUT) {
+    const ULONGLONG started = GetTickCount64();
+    bool timed_out = false;
+    bool stopped = false;
+    while (true) {
+        if (!g_engine.running.load()) {
+            stopped = true;
+            break;
+        }
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        if (elapsed >= timeout_ms) {
+            timed_out = true;
+            break;
+        }
+        const DWORD slice = static_cast<DWORD>(std::min<ULONGLONG>(100, timeout_ms - elapsed));
+        if (WaitForSingleObject(process.hProcess, slice) != WAIT_TIMEOUT) break;
+    }
+    if (stopped || timed_out) {
         TerminateProcess(process.hProcess, 1);
         WaitForSingleObject(process.hProcess, 2000);
-        result.error = "whisper-cli 执行超时";
+        result.error = stopped ? "引擎已停止，取消 whisper-cli" : "whisper-cli 执行超时";
     } else {
         DWORD exit_code = 1;
         GetExitCodeProcess(process.hProcess, &exit_code);
@@ -105,7 +119,9 @@ ProcessResult RunProcess(const std::wstring& application,
         }
     }
 
+    stdout_reader.join();
     stderr_reader.join();
+    CloseHandle(stdout_read);
     CloseHandle(stderr_read);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -296,15 +312,16 @@ void ProcessSegment(const Segment& segment, const ovrt_config& config) {
     AppendHistory("mic", language, original, translated, "ok");
 
     if (config.osc_enabled != 0) {
-        std::string host = ConfigField(config.osc_host, sizeof(config.osc_host));
-        if (host.empty()) host = "127.0.0.1";
-        int32_t port = config.osc_port > 0 ? config.osc_port : 9000;
         std::string chatbox_text = TruncateUtf8(translated, 144);
-        int32_t osc_result = OscSendChatbox(host, port, chatbox_text, true, false);
-        if (osc_result == OVRT_OK) {
-            g_engine.osc_sent.fetch_add(1);
+        if (HasChatboxCallback()) {
+            const int32_t osc_result = EmitChatbox(chatbox_text);
+            if (osc_result == OVRT_OK) {
+                g_engine.osc_sent.fetch_add(1);
+            } else {
+                SetLastErrorText("经 VRC Panel 发送聊天框消息失败");
+            }
         } else {
-            SetLastErrorText("发送 VRChat OSC 失败（" + host + ":" + std::to_string(port) + "）");
+            SetLastErrorText("VRC Panel 聊天框通道尚未接入");
         }
     }
 }

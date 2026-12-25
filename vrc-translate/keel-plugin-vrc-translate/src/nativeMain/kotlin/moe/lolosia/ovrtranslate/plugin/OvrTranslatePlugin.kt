@@ -1,7 +1,12 @@
 package moe.lolosia.ovrtranslate.plugin
 
-import kotlinx.coroutines.CoroutineScope
+import kotlin.concurrent.Volatile
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import moe.lolosia.keel.api.*
 import moe.lolosia.keel.api.annotation.KeelPluginMain
@@ -13,11 +18,15 @@ import moe.lolosia.ovrtranslate.api.TranslationUiDispatcher
 import moe.lolosia.ovrtranslate.engine.TranslationSnapshot
 import moe.lolosia.ovrtranslate.model.EngineStatus
 import moe.lolosia.ovrtranslate.model.TranslationSettings
+import moe.lolosia.vrcpanel.api.*
+import moe.lolosia.vrcpanel.plugin.VrcPanelPlugin
+import moe.lolosia.vrcpanel.plugin.vrcPanelPlugin
 
 /**
  * OVR Translate 的 keel 入口：
  * - 向通用 WebView 壳登记配置页面（资源在 `ui/`）并提供 `TranslationUiApi` 分发器；
  * - 把 `.keel` 里的原生 DLL 与 whisper 运行器物化，拉起 `ovrt_engine.dll`；
+ * - 强依赖 vrc-panel：聊天框消息走其 OSC 通道，翻译悬浮窗注册为通用 overlay surface（MVVM）；
  * - 持久化配置，并在模型缺失时自动下载。
  */
 @KeelPluginMain
@@ -32,6 +41,19 @@ class OvrTranslatePlugin : Plugin {
     private var whisperDir = ""
     private var segmentDir = ""
     private var modelPath = ""
+    @Volatile
+    private var panel: VrcPanelPlugin? = null
+    @Volatile
+    private var surfaceReady = false
+    @Volatile
+    private var surfaceError = ""
+    private var chatboxJob: Job? = null
+    private var overlayJob: Job? = null
+    private var modelJob: Job? = null
+    private var surfaceRevision = 0L
+    private var lastOverlayVisible: Boolean? = null
+    private var lastOverlayTransform: VrcPanelOverlayTransform? = null
+    private val chatboxQueue = Channel<String>(Channel.UNLIMITED)
 
     private val service = object : TranslationUiApi {
 
@@ -43,8 +65,8 @@ class OvrTranslatePlugin : Plugin {
             }.getOrElse { EngineStatus() }
             return TranslationSnapshot(
                 running = status.running,
-                overlayConnected = status.overlayConnected,
-                overlayError = status.overlayError,
+                overlayConnected = surfaceReady,
+                overlayError = surfaceError,
                 systemCapturing = status.systemCapturing,
                 micCapturing = status.micCapturing,
                 systemError = status.systemError,
@@ -109,6 +131,10 @@ class OvrTranslatePlugin : Plugin {
     override fun onEnable() {
         val context = this.context ?: return
         if (engine != null) return
+        val vrcPanel = runCatching { context.vrcPanelPlugin }.getOrElse {
+            throw IllegalStateException("OVR Translate 需要同进程加载 vrc-panel 插件：${it.message}")
+        }
+        panel = vrcPanel
 
         val native = context.materialize("native")
         val whisper = context.materialize("whisper")
@@ -145,6 +171,8 @@ class OvrTranslatePlugin : Plugin {
         engine = engineApi
         Log.info("原生引擎已启动：segment=$segmentDir model=$modelPath")
 
+        setupChatboxSink(context, engineApi, vrcPanel)
+        startOverlaySync(context, vrcPanel)
         ensureModel(context, whisperDataDir, modelFile)
     }
 
@@ -152,19 +180,154 @@ class OvrTranslatePlugin : Plugin {
         val ctx = context
         ctx?.ui?.unprovide("translation")
         ctx?.ui?.unregister(PAGE.id)
+        chatboxJob?.cancel()
+        chatboxJob = null
+        overlayJob?.cancel()
+        overlayJob = null
+        modelJob?.cancel()
+        modelJob = null
+        surfaceReady = false
         val currentEngine = engine
         engine = null
-        val dispatcher = ctx?.dispatchers?.io
-        if (currentEngine != null && dispatcher != null) {
-            // 停止引擎可能阻塞在 OpenVR 初始化，放到 IO 线程避免拖住 Worker 关闭；
-            // 不卸载 ovrt_engine.dll：ASR 模型下载可能仍在原生调用中，卸载会让返回代码踩空。
-            CoroutineScope(dispatcher).launch {
-                runCatching { currentEngine.stop() }
-                    .onFailure { Log.warn("停止原生引擎失败：${it.message}") }
-            }
+        if (currentEngine != null) {
+            currentEngine.setChatboxSink(null)
+            Log.info("正在停止原生引擎")
+            runCatching { currentEngine.stop() }
+                .onFailure { Log.warn("停止原生引擎失败：${it.message}") }
+            Log.info("原生引擎已停止")
+        }
+        val currentPanel = panel
+        panel = null
+        if (currentPanel != null) {
+            runCatching { ctx?.scope?.launch(ctx.dispatchers.io) { currentPanel.overlayRemove(SURFACE_KEY) } }
         }
         Log.info("OVR Translate 已停止")
     }
+
+    override fun onMessage(message: Message): ByteArray? {
+        if (message.channel != "vrc-panel/overlay-event") return null
+        return runCatching {
+            val event = json.decodeFromString(VrcPanelOverlayEvent.serializer(), message.payload.decodeToString())
+            Log.info("翻译悬浮窗事件：type=${event.type} action=${event.action} arg=${event.arg}")
+            ByteArray(0)
+        }.getOrElse {
+            Log.warn("解析翻译悬浮窗事件失败：${it.message}")
+            ByteArray(0)
+        }
+    }
+
+    /** 聊天框译文统一交给 vrc-panel 的 OSC 通道（强依赖，无原生 UDP 回退）。 */
+    private fun setupChatboxSink(context: PluginContext, api: EngineApi, target: VrcPanelPlugin) {
+        api.setChatboxSink { text -> chatboxQueue.trySend(text) }
+        chatboxJob = context.scope.launch(context.dispatchers.io) {
+            Log.info("聊天框 OSC 已接入 VRC Panel 通道")
+            for (text in chatboxQueue) {
+                val error = runCatching { target.sendChatbox(text, true, false) }
+                    .getOrElse { it.message ?: "经 VRC Panel 发送聊天框消息失败" }
+                if (error.isNotBlank()) {
+                    Log.warn("经 VRC Panel 发送聊天框消息失败：$error")
+                }
+            }
+        }
+    }
+
+    /** 向 vrc-panel 注册翻译 surface，并把原生状态快照持续推送为 ViewModel。 */
+    private fun startOverlaySync(context: PluginContext, target: VrcPanelPlugin) {
+        overlayJob = context.scope.launch(context.dispatchers.io) {
+            while (isActive) {
+                runCatching { syncOverlayOnce(target) }
+                    .onFailure { Log.warn("同步翻译悬浮窗失败：${it.message}") }
+                delay(300)
+            }
+        }
+    }
+
+    private suspend fun syncOverlayOnce(target: VrcPanelPlugin) {
+        val spec = overlaySpec(visible = settings.overlayEnabled)
+        if (!surfaceReady) {
+            val error = runCatching { target.overlayCreate(spec) }
+                .getOrElse { it.message ?: "创建翻译悬浮窗失败" }
+            if (error.isNotBlank()) {
+                surfaceError = error
+                return
+            }
+            surfaceReady = true
+            surfaceError = ""
+            lastOverlayVisible = spec.visible
+            lastOverlayTransform = spec.transform
+            Log.info("翻译悬浮窗 surface 已注册：$SURFACE_KEY")
+        }
+        if (lastOverlayVisible != spec.visible || lastOverlayTransform != spec.transform) {
+            val error = runCatching { target.overlayUpdateSurface(spec) }
+                .getOrElse { it.message ?: "更新翻译悬浮窗失败" }
+            if (error.isBlank()) {
+                lastOverlayVisible = spec.visible
+                lastOverlayTransform = spec.transform
+            } else {
+                surfaceError = error
+            }
+        }
+        val api = engine ?: return
+        val statusText = api.statusJson()
+        val status = runCatching { json.decodeFromString(EngineStatus.serializer(), statusText) }
+            .getOrElse { EngineStatus() }
+        val systemItems = status.history.filter { it.channel == "system" }
+        val newest = systemItems.getOrNull(0)
+        val previous = systemItems.getOrNull(1)
+        val scalars = buildMap {
+            put("title", "OVR Translate")
+            put("subtitle", "实时同传 · 系统音频 → 中文")
+            put(
+                "status",
+                when {
+                    status.systemCapturing -> "正在聆听系统音频…"
+                    status.micCapturing -> "麦克风采集中…"
+                    else -> "等待系统音频…"
+                },
+            )
+            put("original", newest?.original.orEmpty())
+            put("translated", newest?.translated.orEmpty())
+            put("previous", previous?.translated.orEmpty())
+            put("error", status.lastError.ifBlank { status.systemError })
+            put("note", "分段 ${status.segments} · 译文 ${status.translations} · OSC ${status.oscSent}")
+        }
+        surfaceRevision += 1
+        val error = runCatching {
+            target.overlaySetViewModel(
+                VrcPanelOverlayViewModel(
+                    key = SURFACE_KEY,
+                    scalars = scalars,
+                    rows = emptyList(),
+                    revision = surfaceRevision,
+                ),
+            )
+        }.getOrElse { it.message ?: "推送翻译悬浮窗 ViewModel 失败" }
+        if (error.isNotBlank()) {
+            // 引擎重启后 surface 会丢失，清掉标记让下一轮重新注册
+            surfaceReady = false
+            surfaceError = error
+        }
+    }
+
+    private fun overlaySpec(visible: Boolean): VrcPanelOverlaySurface = VrcPanelOverlaySurface(
+        key = SURFACE_KEY,
+        title = "OVR Translate",
+        widthPx = SURFACE_WIDTH,
+        heightPx = SURFACE_HEIGHT,
+        rml = SURFACE_RML,
+        rcss = SURFACE_RCSS,
+        visible = visible,
+        interactive = false,
+        clickThrough = true,
+        inputMode = "none",
+        transform = VrcPanelOverlayTransform(
+            offsetX = settings.overlayOffsetX,
+            offsetY = settings.overlayOffsetY,
+            distance = settings.overlayDistance,
+            scale = settings.overlayScale,
+            opacity = settings.overlayOpacity,
+        ),
+    )
 
     private fun applySettings(next: TranslationSettings) {
         val context = this.context ?: return
@@ -204,7 +367,8 @@ class OvrTranslatePlugin : Plugin {
         }
         api.setNote("ASR 模型缺失，开始下载：$modelFile")
         Log.info("开始下载 ASR 模型：$url -> $modelPath")
-        context.scope.launch(context.dispatchers.io) {
+        modelJob?.cancel()
+        modelJob = context.scope.launch(context.dispatchers.io) {
             val result = runCatching {
                 api.ensureDirectory(whisperDataDir)
                 val out = ByteArray(512)
@@ -229,6 +393,125 @@ class OvrTranslatePlugin : Plugin {
     }
 
     companion object {
+        const val SURFACE_KEY = "vrc-translate.main"
+        private const val SURFACE_WIDTH = 1024
+        private const val SURFACE_HEIGHT = 512
+
+        // 默认位于屏幕中下方（与原先独立悬浮窗一致），可在 OVR Translate 控制面板实时调节
+        private val SURFACE_RML = """
+            <rml>
+            <head>
+                <title>OVR Translate</title>
+                <!--STYLE-->
+            </head>
+            <body data-model="surface">
+                <div class="shell">
+                    <div class="header">
+                        <div class="title">{{ title }}</div>
+                        <div class="subtitle">{{ subtitle }}</div>
+                    </div>
+                    <div class="error" data-if="hasError">{{ error }}</div>
+                    <div class="content" data-if="hasContent">
+                        <div class="original">{{ original }}</div>
+                        <div class="translated">{{ translated }}</div>
+                        <div class="previous" data-if="hasPrevious">{{ previous }}</div>
+                    </div>
+                    <div class="empty" data-if="!hasContent">{{ status }}</div>
+                    <div class="footer">{{ note }}</div>
+                </div>
+            </body>
+            </rml>
+        """.trimIndent()
+
+        private val SURFACE_RCSS = """
+            body {
+                position: absolute;
+                left: 0;
+                top: 0;
+                right: 0;
+                bottom: 0;
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                padding: 0;
+                font-family: vrcpanel-ui;
+                font-size: 18dp;
+                color: #f3f5fb;
+                background-color: transparent;
+            }
+            .shell {
+                display: flex;
+                flex-direction: column;
+                position: relative;
+                width: 100%;
+                height: 100%;
+                box-sizing: border-box;
+                padding: 26dp 34dp 20dp 34dp;
+                background-color: rgba(16, 18, 26, 230);
+            }
+            .header {
+                display: flex;
+                flex-direction: row;
+                align-items: center;
+                margin-bottom: 14dp;
+            }
+            .title {
+                flex: 1;
+                display: block;
+                font-size: 30dp;
+                font-weight: bold;
+                color: #9db5ff;
+            }
+            .subtitle {
+                display: inline-block;
+                font-size: 18dp;
+                color: #8a93a8;
+            }
+            .error {
+                display: block;
+                margin-top: 8dp;
+                font-size: 20dp;
+                color: #ff8a8a;
+            }
+            .content {
+                display: block;
+                margin-top: 18dp;
+            }
+            .original {
+                display: block;
+                font-size: 26dp;
+                color: #b4bfd4;
+            }
+            .translated {
+                display: block;
+                margin-top: 12dp;
+                font-size: 44dp;
+                font-weight: bold;
+                color: #ffffff;
+            }
+            .previous {
+                display: block;
+                margin-top: 16dp;
+                font-size: 24dp;
+                color: #8f9bb3;
+            }
+            .empty {
+                display: block;
+                margin-top: 120dp;
+                text-align: center;
+                font-size: 42dp;
+                color: #97a2b8;
+            }
+            .footer {
+                position: absolute;
+                left: 34dp;
+                bottom: 18dp;
+                display: block;
+                font-size: 16dp;
+                color: #6f7a90;
+            }
+        """.trimIndent()
+
         val PAGE = UiPage(
             id = "main",
             title = "OVR Translate",

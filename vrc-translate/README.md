@@ -2,9 +2,9 @@
 
 > keel-vrc 总仓中的 `vrc-translate/` 插件；系列说明见 [../README.md](../README.md)。
 
-**基于 OpenVR 运行时的实时翻译系统**
+**基于 vrc-panel 悬浮 UI 与 OSC 通道的实时翻译系统**
 
-启动后注入 OpenVR 悬浮窗：实时监听系统音频输出，通过 ASR 识别出日语还是英语，发送给 AUTODL 上的 DeepSeek 翻译为中文，显示在该悬浮窗上；同时以非独占方式侦听麦克风，翻译后使用 OSC 协议输出到 VRChat 聊天框。
+启动后向同进程 `vrc-panel` 注册通用 overlay surface 显示译文：实时监听系统音频输出，通过 ASR 识别出日语还是英语，发送给 AUTODL 上的 DeepSeek 翻译为中文；同时以非独占方式侦听麦克风，翻译后经 `vrc-panel` 的 OSC 通道输出到 VRChat 聊天框。本插件强依赖 `vrc-panel`（`requires = ["vrc-panel"]`），自身不再加载 OpenVR、不直接发 UDP。
 
 ## 我们要做什么
 
@@ -26,17 +26,19 @@
 
 参照 `keel`、`lolosia-keel-plugins` 与 `kigers-live-helper`：
 
-- 原生层：OpenVR 悬浮窗注入与显示、系统音频输出监听、麦克风非独占采集。
+- 原生层：系统音频输出监听、麦克风非独占采集、ASR/翻译管线（`ovrt_engine.dll`，不初始化 OpenVR）。
 - 翻译层：ASR 语种识别 + 调用 AUTODL 上的 DeepSeek 翻译为中文。
-- 输出层：OpenVR 悬浮窗显示中文译文；OSC 输出到 VRChat 聊天框。
+- 输出层：向 `vrc-panel` 注册 MVVM 通用 overlay surface 显示译文；聊天框经 `vrc-panel` 的 OSC 路由表发送。
 - 工程组织按 keel 体系（原生核心 + keel 插件 + 控制面板）规划。
 
 ## 当前状态
 
 - 链路一与链路二均已实现：
-  - `native/`：`ovrt_engine.dll`（WASAPI 系统音频回环 + 麦克风非独占采集、能量 VAD 分段、whisper.cpp 转写、AUTODL DeepSeek 翻译、OpenVR 悬浮窗渲染、VRChat OSC 输出）与 `ovrt_webview.dll`（WebView2 控制面板外壳）。
-  - `core/` / `ui/`：共享设置与状态模型、Compose wasmJs 控制面板。
-  - `keel-plugin-vrc-translate/`：keel 插件，负责资源物化、配置持久化、引擎与面板生命周期、ASR 模型自动下载。
+  - `native/`：`ovrt_engine.dll`（WASAPI 系统音频回环 + 麦克风非独占采集、能量 VAD 分段、whisper.cpp 转写、AUTODL DeepSeek 翻译）；不加载 `openvr_api.dll`、不做 OpenVR 渲染、不内置 OSC 发送；只通过 `ovrt_engine_set_chatbox_callback` 把聊天框译文交给插件。控制面板由通用 `keel-plugin-webview` 托管。
+  - `core/` / `ui/`：共享设置与状态模型、Compose wasmJs 控制面板（只保留业务开关/语种/LLM 配置，不再含 OSC 端点与悬浮窗几何参数）。
+  - `keel-plugin-vrc-translate/`：keel 插件，负责资源物化、配置持久化、引擎与面板生命周期、ASR 模型自动下载、向 `vrc-panel` 注册 `vrc-translate.main` surface 并每 300ms 推送 ViewModel、处理 `vrc-panel/overlay-event` 事件。
+- 聊天框 OSC：强依赖 `vrc-panel`，经 `vrcPanelPlugin.sendChatbox(...)` 复用其 OSC 通道（含路由表）；原生层无 UDP 回退。
 - 默认大模型配置取自 AUTODL 上的 `DeepSeek-V4.1-Flash-1017`，默认显式 HTTP 代理为 `http://127.0.0.1:7890`（可在面板中修改或留空直连）。
 - whisper 运行器随插件打包；`ggml-base.bin` 首次启动时自动下载到插件数据目录的 `whisper/` 下。
-- 构建单文件可执行程序：`.\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelExecutableMingwX64`，产物在 `vrc-translate/keel-plugin-vrc-translate/build/keel/mingwX64/OvrTranslate.exe`。
+- 构建单文件可执行程序：`.\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelExecutableMingwX64`，产物在 `vrc-translate/keel-plugin-vrc-translate/build/keel/mingwX64/OvrTranslate.exe`；单 exe 内嵌 `vrc-panel`，不含 `ovr-mock-plugin`。
+- 开发联调：`keelRun` 自动先打包并同进程加载同仓 `vrc-panel` 与 `ovr-mock-plugin`；把 `vrc-panel` 运行模式设为「桌面调试模式（ovr-mock）」即可无 VR 调试。

@@ -1,5 +1,6 @@
 package moe.lolosia.ovrtranslate.plugin
 
+import kotlin.concurrent.Volatile
 import kotlinx.cinterop.*
 import moe.lolosia.ovrtranslate.model.TranslationSettings
 import ovrtranslate.*
@@ -8,6 +9,23 @@ import platform.windows.GetFullPathNameW
 import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryExW
+
+private typealias ChatboxCallback = CFunction<(COpaquePointer?, CPointer<ByteVar>?) -> Int>
+
+@Volatile
+private var chatboxSink: ((String) -> Unit)? = null
+
+/** 原生管线线程同步回调：只把文本交给 Kotlin 侧队列，不在回调里做阻塞或跨线程 RPC。 */
+private val nativeChatboxCallback: CPointer<ChatboxCallback> =
+    staticCFunction { _, text ->
+        val sink = chatboxSink
+        if (sink == null) {
+            1
+        } else {
+            sink(text?.toKString().orEmpty())
+            0
+        }
+    }
 
 /** `ovrt_engine.dll` 的动态加载与配置封装；Kotlin 侧只经 C ABI 接触原生引擎。 */
 @OptIn(ExperimentalForeignApi::class)
@@ -34,6 +52,9 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "ovrt_path_exists")?.reinterpret()
     private val ensureDirFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
         GetProcAddress(module, "ovrt_ensure_directory")?.reinterpret()
+    private val setChatboxCallbackFn:
+        CPointer<CFunction<(CPointer<ChatboxCallback>?, COpaquePointer?) -> Int>>? =
+        GetProcAddress(module, "ovrt_engine_set_chatbox_callback")?.reinterpret()
 
     fun start(settings: TranslationSettings,
               nativeDir: String,
@@ -83,7 +104,14 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         (ensureDirFn?.invoke(path.cstr.ptr) ?: 0) != 0
     }
 
+    /** 注册聊天框发送通道；传 null 清除回调（原生层不再发送聊天框消息）。 */
+    fun setChatboxSink(sink: ((String) -> Unit)?) {
+        chatboxSink = sink
+        setChatboxCallbackFn?.invoke(if (sink != null) nativeChatboxCallback else null, null)
+    }
+
     fun close() {
+        chatboxSink = null
         FreeLibrary(module)
     }
 
@@ -99,8 +127,6 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         writeText(config.segment_dir, 520, segmentDir)
         writeText(config.whisper_dir, 520, whisperDir)
         writeText(config.whisper_model, 520, modelPath)
-        writeText(config.openvr_dll, 520, settings.openvrDll)
-        writeText(config.osc_host, 128, settings.oscHost)
         writeText(config.llm_base_url, 256, settings.llm.baseUrl)
         writeText(config.llm_path, 128, settings.llm.completionsPath)
         writeText(config.llm_api_key, 256, settings.llm.apiKey)
@@ -109,19 +135,12 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         writeText(config.system_language, 16, settings.systemLanguage)
         writeText(config.mic_language, 16, settings.micLanguage)
         writeText(config.mic_target_language, 16, settings.micTargetLanguage)
-        config.osc_port = settings.oscPort
         config.system_enabled = if (settings.systemEnabled) 1 else 0
         config.mic_enabled = if (settings.micEnabled) 1 else 0
-        config.overlay_enabled = if (settings.overlayEnabled) 1 else 0
         config.osc_enabled = if (settings.oscEnabled) 1 else 0
         config.llm_timeout_ms = settings.llm.timeoutSeconds.coerceAtLeast(5) * 1000
         config.reserved = 0
         config.llm_temperature = settings.llm.temperature
-        config.overlay_offset_x = settings.overlayOffsetX
-        config.overlay_offset_y = settings.overlayOffsetY
-        config.overlay_distance = settings.overlayDistance
-        config.overlay_scale = settings.overlayScale
-        config.overlay_opacity = settings.overlayOpacity
         block(config.ptr)
     }
 
@@ -145,7 +164,8 @@ internal class EngineApi private constructor(private val module: HMODULE) {
             ) ?: return@memScoped null
             val api = EngineApi(module)
             if (api.startFn == null || api.stopFn == null || api.statusFn == null ||
-                api.lastErrorFn == null || api.updateFn == null || api.downloadFn == null
+                api.lastErrorFn == null || api.updateFn == null || api.downloadFn == null ||
+                api.setChatboxCallbackFn == null
             ) {
                 FreeLibrary(module)
                 return@memScoped null

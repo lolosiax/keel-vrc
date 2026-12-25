@@ -35,21 +35,23 @@ struct EngineState {
     ovrt_config config{};
 
     std::atomic<bool> running{false};
+    std::atomic<uint32_t> generation{0};
 
-    std::atomic<bool> overlay_connected{false};
     std::atomic<bool> system_capturing{false};
     std::atomic<bool> mic_capturing{false};
     std::atomic<uint64_t> segments{0};
     std::atomic<uint64_t> translations{0};
     std::atomic<uint64_t> osc_sent{0};
-    std::atomic<uint32_t> overlay_revision{0};
 
     std::mutex status_lock;
-    std::string overlay_error;
     std::string system_error;
     std::string mic_error;
     std::string last_error;
     std::string note;
+
+    std::mutex chatbox_lock;
+    ovrt_chatbox_callback chatbox_callback = nullptr;
+    void* chatbox_user = nullptr;
 
     std::mutex history_lock;
     std::vector<HistoryItemInternal> history;
@@ -62,7 +64,6 @@ struct EngineState {
 
     std::thread system_thread;
     std::thread mic_thread;
-    std::thread overlay_thread;
     std::thread pipeline_thread;
 };
 
@@ -75,18 +76,16 @@ std::string ConfigField(const char* data, size_t capacity);
 /* 状态写入。 */
 void SetLastErrorText(const std::string& text);
 void ClearLastErrorText();
-void SetOverlayError(const std::string& text);
 void SetSystemError(const std::string& text);
 void SetMicError(const std::string& text);
 std::string CurrentNote();
 
-/* 历史与悬浮窗。 */
+/* 历史记录。 */
 void AppendHistory(const std::string& channel,
                    const std::string& language,
                    const std::string& original,
                    const std::string& translated,
                    const std::string& status);
-void BumpOverlayRevision();
 
 /* 分段队列。 */
 void EnqueueSegment(int32_t source, const std::string& wav_path, int32_t duration_ms);
@@ -94,7 +93,6 @@ void EnqueueSegment(int32_t source, const std::string& wav_path, int32_t duratio
 /* 后台线程入口。 */
 void SystemCaptureThreadMain();
 void MicCaptureThreadMain();
-void OverlayThreadMain();
 void PipelineThreadMain();
 
 /* 管线与网络工具。 */
@@ -112,11 +110,10 @@ int32_t DownloadFileWinHttp(const std::string& url,
                             const std::string& dest_path,
                             const std::string& proxy,
                             std::string& out_error);
-int32_t OscSendChatbox(const std::string& host,
-                       int32_t port,
-                       const std::string& text,
-                       bool immediate,
-                       bool sound);
+
+/* 聊天框回调分派：是否已注册回调 / 调用回调并返回其受理结果。 */
+bool HasChatboxCallback();
+int32_t EmitChatbox(const std::string& text);
 
 std::wstring Utf8ToWideEngine(const std::string& text);
 std::string WideToUtf8Engine(const std::wstring& text);
