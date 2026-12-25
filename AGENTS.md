@@ -11,7 +11,8 @@
 - 当前插件：
   - `vrc-panel`：SteamVR 悬浮面板 + 桌面配置面板（好友位置、OSC 换装、OpenVR 轮盘），C/C++ 混合工程，同时通过 `@PublicApi` 发布契约工件 `vrc-panel-api`。详见 [vrc-panel/AGENTS.md](vrc-panel/AGENTS.md)。
   - `vrc-vrcft`：`vrc-panel` 的扩展插件，接入 VRCFT 表情追踪并复用 VRC Panel 的 OSC 通道与当前模型状态。详见 [vrc-vrcft/AGENTS.md](vrc-vrcft/AGENTS.md)。
-  - `vrc-translate`：基于 OpenVR 运行时的实时翻译（系统音频 / 麦克风 ASR + DeepSeek 翻译，悬浮窗显示并经 OSC 输出到 VRChat 聊天框），C/C++ 原生引擎 + Compose 控制面板。详见 [vrc-translate/README.md](vrc-translate/README.md)。
+  - `vrc-translate`：实时翻译（系统音频 / 麦克风 ASR + DeepSeek 翻译），强依赖 `vrc-panel`：悬浮窗注册为通用 overlay surface，聊天框消息走 vrc-panel 的 OSC 通道；C/C++ 原生引擎只保留音频与 ASR/翻译管线。详见 [vrc-translate/README.md](vrc-translate/README.md)。
+  - `ovr-mock-plugin`：开发调试用 OpenVR 运行时模拟器（mock `openvr_api.dll` + 桌面预览窗口 + 键鼠虚拟手柄，按住 R/Alt 展开轮盘、鼠标模拟手柄位移、点按确认）；仅通过 `runPlugin` 在开发启动时加载，**不进入任何单 exe / 发行包**。详见 [doc/vrc-panel-悬浮UI与OVR模拟器方案.md](doc/vrc-panel-悬浮UI与OVR模拟器方案.md)。
 - 交付形态：每个插件各自产出 `.keel` 插件包；`vrc-panel` 另可出单 exe `VrcPanel.exe`，`vrc-translate` 另可出单 exe `OvrTranslate.exe`。多个插件可以同进程加载到 Keel 宿主。
 - 第三方上游（如 VRCFT）只作为外部二进制/运行时依赖，**不把上游源码拷入仓库、不跟踪上游大段代码**；详见第 4 节。
 
@@ -40,11 +41,15 @@ keel-vrc/
 │   ├── keel-plugin-vrc-vrcft/
 │   ├── AGENTS.md / README.md
 │   └── doc/
-└── vrc-translate/               # 插件组：vrc-translate（OpenVR 实时翻译）
-    ├── core/
-    ├── ui/
-    ├── native/
-    ├── keel-plugin-vrc-translate/
+├── vrc-translate/               # 插件组：vrc-translate（实时翻译，强依赖 vrc-panel）
+│   ├── core/
+│   ├── ui/
+│   ├── native/
+│   ├── keel-plugin-vrc-translate/
+│   └── README.md
+└── ovr-mock-plugin/             # 开发调试：mock OpenVR 运行时（不进入发行产物）
+    ├── native/                  # mock openvr_api.dll（桌面预览窗口 + 键鼠虚拟手柄）
+    ├── keel-plugin-ovr-mock/
     └── README.md
 ```
 
@@ -52,6 +57,7 @@ keel-vrc/
 - 新增插件时按同构拆分创建 `vrc-<name>/` 目录组：`core/`（纯 KMP DTO + 端口 + `@UiApi`）、`ui/`（Compose wasmJs 面板）、`keel-plugin-<id>/`（唯一 `@KeelPluginMain` 入口 + `plugin.json`），需要原生时加 `native/`，需要对外契约时加 `api/` 并在根 settings 映射 `projectDir` 保持 artifactId 为 `<plugin>-api`。
 - 不要在子插件里再放独立 `settings.gradle.kts` / wrapper / `libs.versions.toml`；全系列共享根构建与版本目录。
 - 公共模块只作兼容转发会引入冗余；插件间共享代码优先走 `@PublicApi` 契约，确有通用工具再抽共享模块并在本文件登记。
+- `ovr-mock-plugin` 只是开发用的外部运行时模拟器：不得被 `vrc-translate` 的 `executable.include(...)` 或任何发行包依赖；`vrc-panel` / `vrc-translate` 的 `keelPrepareRun` 才通过 `runPluginFile` 加载它。
 
 ## 2. 版本、依赖与发布规则
 
@@ -92,9 +98,13 @@ keel-vrc/
 .\gradlew.bat :vrc-vrcft:core:compileKotlinMetadata :vrc-vrcft:ui:compileKotlinWasmJs
 .\gradlew.bat :vrc-translate:core:compileKotlinMetadata :vrc-translate:ui:compileKotlinWasmJs
 
-# 原生库（vrc-panel / vrc-translate）
+# 原生库（vrc-panel / vrc-translate / ovr-mock-plugin）
 .\gradlew.bat :vrc-panel:native:nativeBuild
 .\gradlew.bat :vrc-translate:native:nativeBuild
+.\gradlew.bat :ovr-mock-plugin:native:nativeBuild
+
+# 开发调试模拟器（仅 runPlugin 使用，不进入单 exe）
+.\gradlew.bat :ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage
 
 # 插件包
 .\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelPackage
@@ -104,8 +114,9 @@ keel-vrc/
 # 对外 @PublicApi 契约工件（发布到本机 mavenLocal）
 .\gradlew.bat :vrc-panel:vrc-panel-api:publishToMavenLocal
 
-# 开发启动（vrc-vrcft 会自动先打包同仓 vrc-panel 的 .keel）
+# 开发启动（vrc-vrcft 会自动先打包同仓 vrc-panel 的 .keel；vrc-panel / vrc-translate 会同时加载 ovr-mock-plugin）
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
+.\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 .\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 ```
 

@@ -6,9 +6,10 @@
 
 | 目录 | 插件 id | 说明 |
 | --- | --- | --- |
-| `vrc-panel/` | `vrc-panel` | SteamVR 悬浮面板 + 桌面配置面板：VRChat 好友位置、一键加入/邀请、模型 OSC 换装预设、OpenVR 径向轮盘；通过 `@PublicApi` 提供 `vrc-panel-api` 契约 |
+| `vrc-panel/` | `vrc-panel` | SteamVR 悬浮面板与通用悬浮 UI 宿主：VRChat 好友位置、OSC 换装预设、粘滞子轮盘、OSC 路由表、插件 overlay surface（MVVM）；通过 `@PublicApi` 提供 `vrc-panel-api` 契约 |
 | `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 的扩展插件：内嵌 VRCFT 运行时（从插件包释放启动、自动分配 OSC 端口），把表情参数经 VRC Panel 的 OSC 通道转发并展示当前模型状态（`requires = ["vrc-panel"]`） |
-| `vrc-translate/` | `vrc-translate` | 基于 OpenVR 运行时的实时翻译：系统音频 / 麦克风 ASR 识别 + DeepSeek 翻译，中文译文显示在 SteamVR 悬浮窗并经 OSC 输出到 VRChat 聊天框 |
+| `vrc-translate/` | `vrc-translate` | 强依赖 `vrc-panel` 的实时翻译：系统音频 / 麦克风 ASR + DeepSeek 翻译，译文经 vrc-panel 通用悬浮窗显示、聊天框经 vrc-panel OSC 通道输出 |
+| `ovr-mock-plugin/` | `ovr-mock` | 开发调试用 OpenVR 模拟器：mock `openvr_api.dll` + 桌面预览窗口 + 键鼠虚拟手柄（按住 R/Alt 展开轮盘，鼠标位移选扇区，点按确认）；仅 `runPlugin` 加载，不进入单 exe |
 
 ## 环境要求
 
@@ -24,14 +25,16 @@ JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel`
 .\gradlew.bat :vrc-vrcft:core:compileKotlinMetadata :vrc-vrcft:ui:compileKotlinWasmJs
 .\gradlew.bat :vrc-translate:core:compileKotlinMetadata :vrc-translate:ui:compileKotlinWasmJs
 
-# 原生引擎（vrc-panel / vrc-translate）
+# 原生引擎（vrc-panel / vrc-translate / ovr-mock-plugin）
 .\gradlew.bat :vrc-panel:native:nativeBuild
 .\gradlew.bat :vrc-translate:native:nativeBuild
+.\gradlew.bat :ovr-mock-plugin:native:nativeBuild
 
 # 打包插件（产物在各模块 build/keel/*.keel）
 .\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelPackage
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelPackage
 .\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelPackage
+.\gradlew.bat :ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage
 
 # 开发启动（vrc-vrcft 会联动加载并先打包 vrc-panel）
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
@@ -42,7 +45,8 @@ JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel`
 ## 使用
 
 - 单 exe：`vrc-panel` 可打 `VrcPanel.exe`、`vrc-translate` 可打 `OvrTranslate.exe`，数据根为 `%LOCALAPPDATA%\Keel`。
-- 加载器目录模式：把需要的 `.keel` 放入 `plugins/`（`keel-plugin-webview` / `keel-plugin-console` 为通用依赖），用 `Keel.exe --plugins plugins` 启动；`vrc-vrcft` 需与 `vrc-panel` 同时存在。
+- 加载器目录模式：把需要的 `.keel` 放入 `plugins/`（`keel-plugin-webview` / `keel-plugin-console` 为通用依赖），用 `Keel.exe --plugins plugins` 启动；`vrc-vrcft` 与 `vrc-translate` 均强依赖 `vrc-panel`（`vrc-translate` 单 exe 已内嵌它）。
+- 无 VR 调试：开发启动会同时加载 `ovr-mock-plugin`；把 `vrc-panel` 设置的运行模式改为「桌面调试模式（ovr-mock）」，预览窗口按住 `R`/`Alt` 展开轮盘、鼠标模拟手柄位移、松开进入粘滞子轮盘、再点按 `R`/`Alt` 确认，`Esc`/右键取消。发行 exe 不含该插件。
 - 控制面板由通用 WebView 壳统一展示，页面标题 `VRC Panel`、`VRC VRCFT` 与 `OVR Translate`。
 
 ## 文档
