@@ -1,4 +1,4 @@
-﻿﻿<#
+﻿<#
   下载并校验 VRCFT（VRCFaceTracking）官方包，只抽取无头宿主所需的三个托管程序集到 .cache/thirdparty/vrcft/<version>/core。
   vrc-vrcft 的薄 C# 宿主加载 VRCFaceTracking.Core.dll，不打包官方 WinUI 应用与完整运行时。
   已存在 core/VRCFaceTracking.Core.dll 时直接复用缓存；可设置 HTTPS_PROXY 环境变量走代理。
