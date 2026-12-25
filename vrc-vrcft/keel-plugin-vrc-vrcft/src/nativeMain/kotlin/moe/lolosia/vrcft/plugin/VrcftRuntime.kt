@@ -4,6 +4,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.cinterop.*
 import moe.lolosia.keel.api.Log
 import platform.posix.*
+import platform.windows.CREATE_NO_WINDOW
 import platform.windows.CloseHandle
 import platform.windows.CreateProcessW
 import platform.windows.DWORDVar
@@ -17,14 +18,16 @@ import platform.windows.TerminateProcess
 import platform.windows.WaitForSingleObject
 
 /**
- * 内嵌 VRCFaceTracking 运行时：启动插件资源里释放出来的 VRCFaceTracking.exe。
+ * 内嵌 VRCFT 无头宿主进程：用 dotnet.exe 启动 VrcftHost.dll（加载官方 VRCFaceTracking.Core）。
  *
  * 启动前把插件分配的 OSC 端口写入 VRCFT 配置并备份原值；停止时结束进程并恢复配置。
  * 运行期间可向 VRCFT 的 OSC 输入端口发送 `/avatar/change` 等控制消息。
  */
 @OptIn(ExperimentalForeignApi::class)
 internal class VrcftRuntime(
-    private val exePath: String,
+    private val dotnetExe: String,
+    private val hostDllPath: String,
+    val logFile: String,
     private val workingDir: String,
     val outPort: Int,
     val inPort: Int,
@@ -39,7 +42,7 @@ internal class VrcftRuntime(
     @Volatile
     private var launched: Boolean = false
 
-    /** 启动内嵌 VRCFT；成功返回空串，失败返回可展示错误。 */
+    /** 启动内嵌 VRCFT 宿主；成功返回空串，失败返回可展示错误。 */
     fun start(): String {
         if (launched) return ""
         val (backup, error) = VrcftSettingsFile.applyPorts(outPort, inPort)
@@ -100,14 +103,15 @@ internal class VrcftRuntime(
         val startup = alloc<STARTUPINFOW>()
         startup.cb = sizeOf<STARTUPINFOW>().toUInt()
         val info = alloc<PROCESS_INFORMATION>()
-        val commandLine = "\"$exePath\""
+        val commandLine = "\"$dotnetExe\" \"$hostDllPath\" --log-file \"$logFile\""
         val ok = CreateProcessW(
-            lpApplicationName = exePath.wcstr.ptr,
+            lpApplicationName = dotnetExe.wcstr.ptr,
             lpCommandLine = commandLine.wcstr.ptr,
             lpProcessAttributes = null,
             lpThreadAttributes = null,
             bInheritHandles = 0,
-            dwCreationFlags = 0u,
+            // 宿主是控制台程序，无窗口创建避免弹出控制台窗口
+            dwCreationFlags = CREATE_NO_WINDOW.toUInt(),
             lpEnvironment = null,
             lpCurrentDirectory = workingDir.wcstr.ptr,
             lpStartupInfo = startup.ptr,

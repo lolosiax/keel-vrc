@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>VrcftHost</AssemblyName>
+    <RootNamespace>VrcftHost</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Deterministic>true</Deterministic>
+    <!-- 只抽取自官方 MSIX 的最小运行时集合（VRCFaceTracking.Core.dll 及其两个托管依赖） -->
+    <VRCFTCoreDir Condition="'$(VRCFTCoreDir)' == ''">$(MSBuildThisFileDirectory)..\..\.cache\thirdparty\vrcft\5.1.1.0\core</VRCFTCoreDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="VRCFaceTracking.Core">
+      <HintPath>$(VRCFTCoreDir)\VRCFaceTracking.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(VRCFTCoreDir)\Newtonsoft.Json.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions">
+      <HintPath>$(VRCFTCoreDir)\Microsoft.Extensions.Logging.Abstractions.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <None Include="$(VRCFTCoreDir)\fti_osc.dll" Link="fti_osc.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -22,6 +22,11 @@ keel {
             rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")
                 .absolutePath,
         )
+        // 开发调试：vrc-panel 的 desktop 模式依赖 ovr-mock-plugin 物化 mock openvr_api.dll（不进发行包）
+        runPluginFile(
+            rootProject.file("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
+                .absolutePath,
+        )
     }
 }
 
@@ -56,27 +61,56 @@ val copyUi by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/pluginResources/ui"))
 }
 
-// 内嵌 VRCFT 运行时：拉取固定版本（tools/thirdparty/vrcft.json）并复制进插件资源（vrcft/）
+// 内嵌 VRCFT 核心：薄 C# 宿主加载官方 VRCFaceTracking.Core.dll（只抽 Core 与 OSC 原生库，不打包 WinUI/完整运行时）
 val vrcftMeta = groovy.json.JsonSlurper().parse(rootProject.file("tools/thirdparty/vrcft.json")) as Map<*, *>
 val vrcftVersion = vrcftMeta["version"] as String
-val vrcftRuntimeDir = rootProject.layout.projectDirectory.dir(".cache/thirdparty/vrcft/$vrcftVersion/runtime")
+val vrcftCoreDir = rootProject.layout.projectDirectory.dir(".cache/thirdparty/vrcft/$vrcftVersion/core")
+val vrcftHostProject = rootProject.layout.projectDirectory.file("vrc-vrcft/host-csharp/VrcftHost.csproj")
+val vrcftHostSourceDir = rootProject.layout.projectDirectory.dir("vrc-vrcft/host-csharp")
+val vrcftHostOutputDir = layout.buildDirectory.dir("vrcft-host")
 
 val fetchVrcft by tasks.registering(Exec::class) {
     group = "keel"
-    description = "下载并校验内嵌的 VRCFT 运行时（tools/thirdparty/fetch-vrcft.ps1）"
+    description = "下载并校验 VRCFT 官方包、抽取 Core 程序集（tools/thirdparty/fetch-vrcft.ps1）"
     workingDir = rootProject.projectDir
     commandLine(
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", rootProject.file("tools/thirdparty/fetch-vrcft.ps1").absolutePath,
     )
-    outputs.dir(vrcftRuntimeDir)
+    outputs.dir(vrcftCoreDir)
+}
+
+val buildHost by tasks.registering(Exec::class) {
+    group = "keel"
+    description = "构建无头 VRCFT 宿主（framework-dependent，仅需 .NET 10 运行时）"
+    dependsOn(fetchVrcft)
+    workingDir = rootProject.file("vrc-vrcft/host-csharp")
+    commandLine(
+        "dotnet", "build", vrcftHostProject.asFile.name,
+        "-c", "Release",
+        "-o", vrcftHostOutputDir.get().asFile.absolutePath,
+        "--nologo",
+    )
+    inputs.files(
+        fileTree(vrcftHostSourceDir) {
+            include("**/*.cs", "**/*.csproj", "scripts/*.ps1")
+            exclude("bin/**", "obj/**")
+        },
+    )
+    inputs.dir(vrcftCoreDir)
+    outputs.dir(vrcftHostOutputDir)
 }
 
 val copyVrcft by tasks.registering(Sync::class) {
     group = "keel"
-    description = "把内嵌的 VRCFT 运行时复制进插件资源目录"
-    dependsOn(fetchVrcft)
-    from(vrcftRuntimeDir)
+    description = "把无头宿主、VRCFT Core 程序集与 .NET 运行时安装脚本复制进插件资源目录"
+    dependsOn(buildHost)
+    from(vrcftHostOutputDir) {
+        include("*.exe", "*.dll", "*.json")
+    }
+    from(rootProject.layout.projectDirectory.dir("vrc-vrcft/host-csharp/scripts")) {
+        include("dotnet-runtime.ps1")
+    }
     into(layout.buildDirectory.dir("generated/pluginResources/vrcft"))
 }
 
@@ -86,7 +120,8 @@ tasks.matching {
     dependsOn(copyUi, copyVrcft)
 }
 
-// 联调依赖的 vrc-panel .keel 来自同仓构建，先打包避免用到过期产物
+// 联调依赖的 vrc-panel / ovr-mock .keel 来自同仓构建，先打包避免用到过期产物
 tasks.matching { it.name == "keelPrepareRun" }.configureEach {
     dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")
+    dependsOn(":ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage")
 }

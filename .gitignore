@@ -6,6 +6,9 @@ build/
 *.iml
 local.properties
 out/
+# 薄 C# 宿主的 dotnet 中间产物
+vrc-vrcft/host-csharp/bin/
+vrc-vrcft/host-csharp/obj/
 *.log
 .DS_Store
 /cmake-build-*/

@@ -12,9 +12,17 @@ data class VrcftSnapshot(
     val avatarId: String = "",
     val status: String = "",
     val lastError: String = "",
-    /** 内嵌 VRCFaceTracking 进程是否在运行。 */
+    /** 是否正在自动下载/安装 .NET 运行时。 */
+    val provisioning: Boolean = false,
+    /** 运行时准备阶段的展示文案（下载/校验/安装）。 */
+    val provisioningMessage: String = "",
+    /** 运行时准备进度 0..100；-1 表示未知。 */
+    val provisioningProgress: Int = -1,
+    /** 当前使用的 .NET 运行时描述（系统安装或本地下载），未检测到为空或提示文案。 */
+    val dotnetRuntime: String = "",
+    /** 内嵌 VRCFT 进程是否在运行。 */
     val runtimeRunning: Boolean = false,
-    /** 内嵌 VRCFaceTracking 进程 PID（未运行时为 0）。 */
+    /** 内嵌 VRCFT 进程 PID（未运行时为 0）。 */
     val runtimePid: Int = 0,
     /** VRCFT OSC 接收端口是否已成功监听。 */
     val listening: Boolean = false,
@@ -32,4 +40,8 @@ data class VrcftSnapshot(
     val parametersForwarded: Long = 0,
     /** 最近更新的参数摘要（形如 `EyeLidLeft=0.42`），最新的在最后。 */
     val recentParameters: List<String> = emptyList(),
+    /** 当前全部参数（按名称排序），用于参数页表格。 */
+    val parameters: List<VrcftParameterValue> = emptyList(),
+    /** 最近日志（插件事件 + VRCFT 运行时日志尾部）。 */
+    val logs: List<String> = emptyList(),
 )

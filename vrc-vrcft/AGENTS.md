@@ -7,16 +7,18 @@
 
 ## 0. 项目定位
 
-- 产品名 **VRC VRCFT**：VRC Panel 的扩展插件，把官方 VRCFaceTracking 运行时**内嵌在插件包里**：启用时从资源释放并启动内嵌 `VRCFaceTracking.exe`，自动分配本机 OSC 端口并写入其配置，再把收到的表情参数经 `vrc-panel-api` 复用 VRC Panel 的 OSC 通道转发给 VRChat，并展示当前模型状态。
-- 不依赖用户另行安装 VRCFT；追踪模块（如 Pico4SAFT）与设置仍沿用 `%APPDATA%\VRCFaceTracking`（`CustomLibs` / `LocalSettings.json`），即内嵌进程会读取该配置目录，属预期行为。
+- 产品名 **VRC VRCFT**：VRC Panel 的扩展插件，通过**薄 C# 无头宿主**（`host-csharp/VrcftHost`）加载官方 `VRCFaceTracking.Core.dll`：启用时从资源释放并启动宿主，自动分配本机 OSC 端口并写入 VRCFT 配置，再把收到的表情参数经 `vrc-panel-api` 复用 VRC Panel 的 OSC 通道转发给 VRChat。不加载官方 WinUI 应用、不弹原生窗口，控制面板统一在 Keel 控制台（VRCFT 风格四页：主页 / 参数 / 输出 / 设置）。
+- 不依赖用户另行安装 VRCFT；追踪模块（如 Pico4SAFT）与设置仍沿用 `%APPDATA%\VRCFaceTracking`（`CustomLibs` / `LocalSettings.json`），宿主会读取该配置目录，属预期行为。
+- .NET 运行时：宿主是 framework-dependent（需要 `Microsoft.NETCore.App` 10.x）。启用时先探测本机（插件 `dataDir/dotnet`、`DOTNET_ROOT`、`ProgramFiles`、`ProgramFiles(x86)`、`LOCALAPPDATA\Microsoft\dotnet` 下的 `dotnet.exe` + `shared/Microsoft.NETCore.App/10.*`）；缺失时自动下载固定版本 `10.0.16` 运行时 zip（SHA-512 校验）解压到 `dataDir/dotnet`，期间主页显示“正在等待运行时下载”与进度，完成后自动启动宿主。
 - 插件 id `vrc-vrcft`、包根 `moe.lolosia.vrcft`、Gradle 路径前缀 `:vrc-vrcft:`（模块 `:vrc-vrcft:core`、`:vrc-vrcft:ui`、`:vrc-vrcft:keel-plugin-vrc-vrcft`）、版本 `0.1.0`；`@UiApi` id `vrcft`；配置 section `vrcft`。
-- 形态：**纯桌面面板**的 Keel 插件：K/N 插件（`nativeMain` 使用 `platform.posix` 做 UDP socket、`platform.windows` 启动/结束子进程）+ Compose wasmJs 控制面板（由 `keel-plugin-webview` 通用 WebView2 壳托管），当前无 `native/` C++ 模块。
-- 交付形态：`.keel` 插件包（`keelPackage` / `keelPackageRelease`），由 Keel 加载器与 `vrc-panel` 同进程加载；`plugin.json` 声明 `requires = ["vrc-panel"]`，依赖 vrc-panel 先启用。
+- 形态：**纯桌面面板**的 Keel 插件：K/N 插件（`nativeMain` 使用 `platform.posix` 做 UDP socket、`platform.windows` 启动/结束子进程）+ Compose wasmJs 控制面板（由 `keel-plugin-webview` 通用 WebView2 壳托管）+ 薄 C# 无头宿主（`host-csharp/`），当前无 `native/` C++ 模块。
+- 交付形态：`.keel` 插件包（`keelPackage` / `keelPackageRelease`，约 9MB，主要是 Compose wasm；宿主与 VRCFT Core 约 1.2MB），由 Keel 加载器与 `vrc-panel` 同进程加载；`plugin.json` 声明 `requires = ["vrc-panel"]`，依赖 vrc-panel 先启用。
 - 跨插件契约：同仓工程依赖 `api(project(":vrc-panel:vrc-panel-api"))`（目录 `vrc-panel/keel-plugin-vrcpanel/api`，由 `vrc-panel` 经 `@PublicApi` 机制生成）；外部独立插件消费发布坐标 `moe.lolosia.keel:vrc-panel-api:0.3.0-SNAPSHOT`。通过生成的 `context.vrcPanelPlugin` / `context.vrcPanelPluginOrNull` 调用。
 - 长驻边界：
   - `core/`：纯 KMP 共享 DTO、`VrcftPort`、`@UiApi` 契约，不引用平台 API / Compose / 文件系统。
   - `ui/`：Compose Multiplatform 控制面板（jvm + wasmJs；浏览器直开用 Mock），只经 `VrcftPort` 取数据。
-  - `keel-plugin-vrc-vrcft/`：唯一 `@KeelPluginMain` 入口 + `plugin.json` + 资源打包；调用 vrc-panel 的 PublicApi 并做降级。
+  - `keel-plugin-vrc-vrcft/`：唯一 `@KeelPluginMain` 入口 + `plugin.json` + 资源打包 + 运行时探测/下载安装；调用 vrc-panel 的 PublicApi 并做降级。
+  - `host-csharp/`：我们自己的最小无头宿主（装配官方 Core 服务、加载模块、转发 OSC），不包含上游源码副本。
 
 ## 1. 目录与边界
 
@@ -24,14 +26,18 @@
 vrc-vrcft/                            （总仓 keel-vrc 下的插件组目录，Gradle 前缀 :vrc-vrcft:）
 ├── core/                             纯 KMP 共享模型 DTO、VrcftPort、@UiApi 契约（无平台 API、无 Compose）
 ├── ui/                               Compose Multiplatform 控制面板（jvm + wasmJs；浏览器直开用 Mock）
-├── keel-plugin-vrc-vrcft/            唯一 @KeelPluginMain 入口 + plugin.json + UI/VRCFT 资源打包
+├── keel-plugin-vrc-vrcft/            唯一 @KeelPluginMain 入口 + plugin.json + UI/宿主资源打包
 │   └── src/nativeMain/kotlin/        VrcftPlugin、VrcftOscReceiver（UDP 收包）、OscPacket（OSC 解析）、
-│                                     VrcftRuntime（内嵌进程启动/控制/停止）、VrcftSettingsFile（VRCFT 端口配置写入/恢复）
+│                                     VrcftRuntime（宿主进程启动/控制/停止）、VrcftSettingsFile（VRCFT 端口配置写入/恢复）、
+│                                     VrcftDotnet（.NET 运行时探测与安装约定）、VrcftDotnetInstaller（运行时安装脚本子进程）、
+│                                     VrcftTextFile（文本/日志读写）
+├── host-csharp/                      薄 C# 无头宿主 VrcftHost（Program/HostLogger/HostLocalSettingsService/HostServices）
+│   └── scripts/dotnet-runtime.ps1    下载、校验 SHA-512、解压 .NET 运行时（纯 ASCII）
 ├── AGENTS.md / README.md
 └── doc/                              项目记忆
 
 keel-vrc/
-└── tools/thirdparty/                 vrcft.json（版本/URL/SHA-256）、fetch-vrcft.ps1（下载、校验、解压到 .cache）
+└── tools/thirdparty/                 vrcft.json（版本/URL/SHA-256/抽取文件清单）、fetch-vrcft.ps1（下载、校验、只抽 Core 与 fti_osc.dll 到 .cache/.../core）
 ```
 
 硬性边界：
@@ -41,6 +47,7 @@ keel-vrc/
 - `keel-plugin-vrc-vrcft` 只依赖 `keel-api` / `keel-ui` / `core` 与 `*-api` 契约库，禁止反向依赖 `keel-host`。
 - 配置面板统一由 `keel-plugin-webview` 托管，不打包私有 `*_webview.dll` / `WebView2Loader.dll`。
 - 不认知 vrc-panel 的内部实现与 C++ 原生层；跨插件只走 `vrc-panel-api` 暴露的 `@PublicApi` 方法。
+- 上游 VRCFT 只作为二进制依赖：`fetch-vrcft.ps1` 从官方 MSIX 只抽取 `VRCFaceTracking.Core.dll`、`Newtonsoft.Json.dll`、`Microsoft.Extensions.Logging.Abstractions.dll` 与 `fti_osc.dll`；不打包官方 `VRCFaceTracking.exe` / WinUI / WindowsAppSDK / 完整 .NET 运行时，不拷贝上游源码。
 - **安全红线**：日志与仓库不出现 cookie / token / 密码 / 真实凭据。
 
 ## 2. 版本与依赖
@@ -50,6 +57,7 @@ keel-vrc/
 - `keelAbi { version = libs.versions.keel.get() }` 必须显式指向 keel 版本（不是插件版本 0.1.0）。
 - 改了 `vrc-panel` 的 `@PublicApi` 声明 / DTO 后，同仓 `:vrc-vrcft:*` 下一次构建直接生效；要给外部插件用时再执行 `.\gradlew.bat :vrc-panel:vrc-panel-api:publishToMavenLocal`。
 - 新增依赖先改总仓 catalog，不在子模块写死版本。
+- 构建期依赖 .NET SDK 10（`dotnet` 在 PATH）；运行期依赖 .NET 10 运行时（缺失时插件自动下载 `10.0.16` 到 `dataDir/dotnet`，URL/SHA-512/大小常量在 `VrcftDotnet.kt`）。
 
 ## 3. 插件与 keel 约定
 
@@ -57,13 +65,16 @@ keel-vrc/
 - UI：`@UiApi("vrcft")` 的 suspend service；`onLoad` 里 `context.ui.register(UiPage(id="main", title="VRC VRCFT", order=40, entry="index.html"))` + `context.ui.provide(VrcftUiDispatcher(service))`；`onDisable` 反向 `unprovide("vrcft")` + `unregister("main")`。
 - `@UiApi` 方法必须 `suspend`、0 或 1 个参数、不能 nullable / 泛型 / 直接集合；返回 `String` 时空串表示成功、非空为可展示错误。
 - 配置：section `vrcft`，仅字段 `enabled`（默认 `false`），经 `context.config.read/write` + `save()` 持久化到 `config/plugins/vrc-vrcft.yaml`；不要自建用户目录。端口不暴露给用户，全部由插件自动分配。
-- 内嵌 VRCFT 运行时：
-  - 资源：`copyVrcft` 把 `.cache/thirdparty/vrcft/5.1.1.0/runtime` 复制到 `build/generated/pluginResources/vrcft/`，打包进 `.keel` 的 `resources/vrcft/`；运行时用 `ctx.onWorker { ctx.materialize("vrcft") }` 释放到 Keel 缓存目录，再启动其中的 `VRCFaceTracking.exe`。
+- 内嵌 VRCFT 运行时（薄 C# 宿主 + 官方 Core）：
+  - 资源与构建：`fetchVrcft` 按 `tools/thirdparty/vrcft.json` 固定版本 5.1.1.0 下载官方 MSIX、校验 SHA-256，`fetch-vrcft.ps1` 只抽取 `VRCFaceTracking.Core.dll`、`Newtonsoft.Json.dll`、`Microsoft.Extensions.Logging.Abstractions.dll`、`fti_osc.dll` 到 `.cache/thirdparty/vrcft/5.1.1.0/core`；`buildHost` 用 `dotnet build` 构建 `host-csharp/VrcftHost.csproj`（framework-dependent net10.0，引用 cache 里的 Core 与依赖）；`copyVrcft` 把宿主输出（exe/dll/json + 依赖）与 `scripts/dotnet-runtime.ps1` 复制到 `build/generated/pluginResources/vrcft/` 并打包进 `.keel`。运行时用 `ctx.onWorker { ctx.materialize("vrcft") }` 释放到 Keel 缓存目录。
+  - 宿主：`host-csharp` 手工装配官方 Core 服务（`HostLocalSettingsService` 读写同一份 `LocalSettings.json`、`HostDispatcherService`、`HostAvatarInfo`、`ParamSupervisor`、`ConfigParser`、`OscMain`、`ModuleDataService`、`UnifiedLibManager`、`UnifiedTrackingMutator`、`MainStandalone`），随后 `OscMain.InitializeAsync()` → `MainStandalone.InitializeAsync()` → `UnifiedLibManager.Initialize()`；`AssemblyLoadContext.Default.Resolving` 把任意 5.x 版本的 `VRCFaceTracking.Core`/`VRCFaceTracking` 绑定到本进程已加载的 Core（兼容按 5.1.1.1 编译的 Pico4SAFT）；不加载 WinUI、不创建窗口。日志写入宿主目录 `vrcft-host.log`（`--log-file`）。
+  - .NET 运行时：`VrcftDotnet.findInstalled(dataDir)` 依次检查 `dataDir\dotnet`、`DOTNET_ROOT`、`%ProgramFiles%\dotnet`、`%ProgramFiles(x86)%\dotnet`、`%LOCALAPPDATA%\Microsoft\dotnet` 的 `dotnet.exe` + `shared\Microsoft.NETCore.App\10.*`。缺失时 `startProvisioning` 用 `VrcftDotnetInstaller` 启动 `powershell.exe -File dotnet-runtime.ps1`（完整路径，`CREATE_NO_WINDOW`）下载固定 `10.0.16` zip 到 `dataDir\dotnet-runtime.zip.part`，校验 SHA-512 后解压到 `dataDir\dotnet`；轮询部分文件大小回填 `provisioningProgress`；失败后 15 秒内不重试；禁用/停止时取消协程并终止 PowerShell。
   - 端口：每次启用先以 `port = 0` 启动 `VrcftOscReceiver`（系统分配本机 UDP 端口，`boundPort` 为实际端口），再用 `VrcftOscReceiver.allocateLoopbackPort()` 分配 VRCFT 的 `OSCInPort`；不占用 VRChat 的 9000/9001，也无需用户配置。
   - 配置写入：`VrcftSettingsFile.applyPorts(outPort, inPort)` 读 `%APPDATA%\VRCFaceTracking\VRCFaceTracking\ApplicationData\LocalSettings.json`（保留其它键），写入 `OSCOutPort` / `OSCInPort`（字符串形式的数字）与 `OSCAddress = "\"127.0.0.1\""`，并返回原值备份；`VrcftRuntime.stop()` 结束进程后只恢复这三个键，保留 VRCFT 运行期间写入的其它设置。
-  - 子进程：`CreateProcessW` 启动 `VRCFaceTracking.exe`（工作目录为释放目录）；`GetExitCodeProcess == STILL_ACTIVE` 判断存活；停止时 `TerminateProcess` + 最多等 3 秒 + `CloseHandle`。用户手动关闭窗口时由轮询发现并清理状态。
-  - 控制消息：轮询期间把 vrc-panel 的 `avatarId()` 以 `/avatar/change`（String）发给 VRCFT 的 `OSCInPort`，让 VRCFT 按其模型参数表映射参数地址；若启动 8 秒后仍无数据包，则发一次 `/vrcft/settings/forceRelevant`（`T`）兜底。
-- 转发：`VrcftOscReceiver` 收 UDP 单条或 `#bundle`（含嵌套），`OscPacket` 只解析 `/avatar/parameters/` 下的单值 `f`/`i`/`T`/`F`/`s` 消息，多值结构消息与其它地址忽略；约每 20ms 合并同地址最新值，经 `vrcPanelPlugin.sendOscMessages(...)` 批量发出。未启用或未连接 vrc-panel 时不启动运行时与监听。
+  - 子进程：`CreateProcessW` 以 `dotnet.exe "<释放目录>\VrcftHost.dll" --log-file "<释放目录>\vrcft-host.log"` 启动（`CREATE_NO_WINDOW`，工作目录为释放目录）；`GetExitCodeProcess == STILL_ACTIVE` 判断存活；停止时 `TerminateProcess` + 最多等 3 秒 + `CloseHandle`。宿主异常退出时由轮询发现并清理状态。
+  - 控制消息：轮询期间把 vrc-panel 的 `avatarId()` 以 `/avatar/change`（String）发给宿主的 `OSCInPort`，让 Core 按其模型参数表映射参数地址；若启动 8 秒后仍未解析到任何 `/avatar/parameters/` 表情参数（注意宿主启动阶段会先发两条会被过滤的 `/tracking/...` 原生参数，不能按原始 UDP 包数判断），则发一次 `/vrcft/settings/forceRelevant`（`T`）兜底。
+- 转发：`VrcftOscReceiver` 收 UDP 单条或 `#bundle`（含嵌套），`OscPacket` 只解析 `/avatar/parameters/` 下的单值 `f`/`i`/`T`/`F`/`s` 消息，多值结构消息与其它地址忽略；约每 20ms 合并同地址最新值，经 `vrcPanelPlugin.sendOscMessages(...)` 批量发出。未启用或未连接 vrc-panel 时不启动宿主与监听。
+- 控制面板：VRCFT 风格左侧导航四页（主页 / 参数 / 输出 / 设置）；`snapshot.provisioning` 为 true 时主页切换为“正在等待运行时下载”进度页，安装完成自动回到主页；`parameters` 展示全部参数当前值，`logs` 合并插件事件与宿主日志尾部。宿主日志尾部由 `VrcftTextFile.readTail` 读取。
 - 插件源码位于 `src/nativeMain/kotlin/`（因使用平台 API）；`commonMain` 只留 `plugin.json` 资源。`kotlin.sourceSets.all` 开启 `ExperimentalForeignApi` opt-in。
 - PublicApi 使用：
   - `context.vrcPanelPluginOrNull` / `context.vrcPanelPlugin` 等目录查找**只能在插件 Worker 线程**调用（`onEnable` 或 `ctx.onWorker { }`）；在 IO 协程里直接调用会触发 `HostLink` 非 Worker 线程告警并走阻塞兜底。
@@ -76,9 +87,9 @@ keel-vrc/
 
 ## 4. 数据契约
 
-- Kotlin 模型唯一真源：`core/src/commonMain/kotlin/moe/lolosia/vrcft/model/`（`VrcftSettings`、`VrcftSnapshot`）；端口 `port/VrcftPort.kt`；UI 契约 `api/VrcftUiApi.kt`（`@UiApi("vrcft")`）。
+- Kotlin 模型唯一真源：`core/src/commonMain/kotlin/moe/lolosia/vrcft/model/`（`VrcftSettings`、`VrcftSnapshot`、`VrcftParameterValue`）；端口 `port/VrcftPort.kt`；UI 契约 `api/VrcftUiApi.kt`（`@UiApi("vrcft")`）。
   - `VrcftSettings`：`enabled`。
-  - `VrcftSnapshot`：`enabled`、`panelAvailable`、`avatarId`、`status`、`lastError`、`runtimeRunning`、`runtimePid`、`listening`、`listenPort`（实际分配端口）、`packetsReceived`、`lastPacketAgeMs`（-1 表示从未收到）、`parameterCount`、`parametersReceived`、`parametersForwarded`、`recentParameters`（最近 12 条 `名称=值` 摘要）。
+  - `VrcftSnapshot`：`enabled`、`panelAvailable`、`avatarId`、`status`、`lastError`、`provisioning`、`provisioningMessage`、`provisioningProgress`（-1 未知，0..100）、`dotnetRuntime`（运行时描述）、`runtimeRunning`、`runtimePid`、`listening`、`listenPort`（实际分配端口）、`packetsReceived`、`lastPacketAgeMs`（-1 表示从未收到）、`parameterCount`、`parametersReceived`、`parametersForwarded`、`recentParameters`（最近 12 条 `名称=值` 摘要）、`parameters`（`List<VrcftParameterValue>`，按名称排序的全部参数当前值）、`logs`（插件事件 + 宿主日志尾部）。
 - 跨插件输入契约来自 `vrc-panel-api`：`VrcPanelOscKind`、`VrcPanelOscMessage`（`moe.lolosia.vrcpanel.api`）与镜像类型 `moe.lolosia.vrcpanel.plugin.VrcPanelPlugin`；不要在本插件重复定义，也不要在源码里复制其镜像。
 - 上游 VRCFT 输出的 `/avatar/parameters/` 地址按原样转发（直通）；参数重映射由 VRCFT 自身按其模型参数表完成，本插件不复制表达式映射表。
 - 修改 `@UiApi` / DTO 时，同步更新 `ui/` 适配器、插件 service、本文档与 `doc/项目记忆.md`。
@@ -93,18 +104,20 @@ keel-vrc/
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelPackage
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelPackageRelease
 
-# 开发启动（同进程加载 console、webview 与同仓 vrc-panel 的 .keel）
+# 开发启动（同进程加载 console、webview、ovr-mock 与同仓 vrc-panel 的 .keel）
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 ```
 
-- 前置：`E:\Dev\Kotlin\keel` 已 `publishAllToMavenLocal`；同仓 `:vrc-panel:keel-plugin-vrcpanel:keelApiGenerate` 由 `:vrc-panel:vrc-panel-api` 自动依赖。
-- `runPluginFile` 指向 `rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")`，并且 `keelPrepareRun` 显式 `dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")`，不会用到过期上游包。
+- 前置：`E:\Dev\Kotlin\keel` 已 `publishAllToMavenLocal`；同仓 `:vrc-panel:keel-plugin-vrcpanel:keelApiGenerate` 由 `:vrc-panel:vrc-panel-api` 自动依赖；构建薄宿主需要 PATH 中有 .NET SDK 10（`dotnet`）。
+- `runPluginFile` 同时指向 `vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel` 与 `ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel`（vrc-panel 的开发桌面模式需要 ovr-mock 物化 mock `openvr_api.dll`），`keelPrepareRun` 显式依赖两者打包。
+- 开发配置：`build/keel-run/config/plugins/<id>.yaml` 按 section 嵌套，例如 `vrcpanel:\n  runtimeMode: desktop`、`vrcft:\n  enabled: true`（section 与 `@UiApi`/配置 section 同名；flat 写法会被当成缺省）。
 - 配置阶段 `keel-plugin-gradle-plugin` 可能提示 `plugin.json 的 requires 里有未登记的能力：vrc-panel`：这是其内置能力映射表不含第三方插件 id 所致；`runPluginFile` 已提供同仓 `.keel`，不影响运行。
 - `keelRun` 不带 `-Pkeel.run.serveMs=...` 时保持运行；带 `9000` 会在 9 秒后自动退出。
-- 内嵌运行时前置：`keelPackage` / `keelPrepareRun` 会先跑 `fetchVrcft`（`tools/thirdparty/fetch-vrcft.ps1`）与 `copyVrcft`。脚本按 `tools/thirdparty/vrcft.json` 固定版本 5.1.1.0 下载官方 MSIX 并校验 SHA-256，解压到 `.cache/thirdparty/vrcft/5.1.1.0/runtime`（已在缓存时直接复用；下载慢可设 `HTTPS_PROXY`）。`.keel` 含 `resources/vrcft/` 后约 74MB。
-- 改代码至少跑对应 `keelRun` 冒烟，确认日志出现 `已连接 VRC Panel 插件`、`WebView 窗口已启动：pages=vrc-panel/main, vrc-vrcft/main`；启用后还应出现 `内嵌 VRCFT 已启动：PID=...，OSC 输出→127.0.0.1:<自动端口>`、`收到 VRCFT 首包` 与退出时的 `内嵌 VRCFT 已停止（PID=...）`。
-- 端到端冒烟：把 `vrc-vrcft/keel-plugin-vrc-vrcft/build/keel-run/config/plugins/vrc-panel.yaml` 的 `oscPort` 临时指向本机空闲端口（如 9005），向 vrc-panel 监听端口 9001 发送 `/avatar/change avtr_...`（模拟 VRChat），在 9005 监听确认内嵌 VRCFT 输出的 `/avatar/parameters/...` 已转发；退出后确认 `%APPDATA%\VRCFaceTracking\...\LocalSettings.json` 的 `OSCOutPort`/`OSCInPort` 已恢复原值（内容等价即可，重写后为紧凑 JSON 无 BOM）且没有残留 `VRCFaceTracking.exe`。测完把 `oscPort` 改回 9000。
-- 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`、`.cache/`。
+- 内嵌运行时前置：`keelPackage` / `keelPrepareRun` 会先跑 `fetchVrcft`（抽取 Core 到 `.cache/thirdparty/vrcft/5.1.1.0/core`，已缓存时复用；下载慢可设 `HTTPS_PROXY`）、`buildHost`（`dotnet build` 到 `build/vrcft-host`）与 `copyVrcft`。`.keel` 约 9MB。
+- 改代码至少跑对应 `keelRun` 冒烟，确认日志出现 `已连接 VRC Panel 插件`、`WebView 窗口已启动：pages=vrc-panel/main, vrc-vrcft/main`；启用后还应出现 `内嵌 VRCFT 已启动：PID=...，OSC 输出→127.0.0.1:<自动端口>`、`VRCFT 启动后尚未收到参数，已发送 forceRelevant 兜底`、`收到 VRCFT 首包` 与退出时的 `内嵌 VRCFT 已停止（PID=...）`。
+- 运行时准备路径冒烟：删除 `build/keel-run/data/vrc-vrcft/dotnet` 并临时让 `VrcftDotnet.findInstalled` 只查本地目录（或换一台没有 .NET 10 的机器），应看到 `未检测到 .NET 10 运行时，开始自动下载 10.0.16` → `已安装 .NET 运行时 10.0.16（本地目录）` → 宿主启动并由 `dataDir/dotnet/dotnet.exe` 运行；测完恢复系统探测逻辑。
+- 端到端冒烟：把 `config/plugins/vrc-panel.yaml` 的 `oscPort` 临时指向本机空闲端口（如 9005），向 vrc-panel 监听端口 9001 发送 `/avatar/change avtr_...`（模拟 VRChat），在 9005 监听确认宿主输出的 `/avatar/parameters/...` 已转发；退出后确认 `%APPDATA%\VRCFaceTracking\...\LocalSettings.json` 的 `OSCOutPort`/`OSCInPort` 已恢复原值（内容等价即可，重写后为紧凑 JSON 无 BOM）且没有残留 `dotnet.exe`（宿主进程）/`powershell.exe`。测完把 `oscPort` 改回 9000。
+- 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`、`.cache/`、`vrc-vrcft/host-csharp/bin/`、`vrc-vrcft/host-csharp/obj/`。
 
 ## 6. 代码风格
 
@@ -113,6 +126,7 @@ keel-vrc/
 - 注释只解释「为什么 / 约束 / 不变量」，不写改动历史；用 KDoc。
 - 一个 `.kt` 一个顶层类型（class / object / interface / enum）；嵌套类随宿主；`private` 顶层辅助声明不受限。
 - 展示文案只在一处维护，Kotlin 与 C++ 不重复写两份错误文案。
+- C# 宿主（`host-csharp`）：只写我们自己的最小装配与 ILogger/设置等适配实现；不拷贝上游源码；脚本 `dotnet-runtime.ps1` 保持纯 ASCII（避免 Windows PowerShell 5.1 按 ANSI 解析 BOM-less 文件）。
 
 ## 7. 进一步阅读
 

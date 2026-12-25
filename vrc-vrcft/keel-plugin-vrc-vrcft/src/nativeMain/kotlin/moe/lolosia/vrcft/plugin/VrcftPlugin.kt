@@ -4,6 +4,7 @@ import kotlin.concurrent.Volatile
 import kotlin.math.round
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -21,6 +22,7 @@ import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.ui.UiPage
 import moe.lolosia.vrcft.api.VrcftUiApi
 import moe.lolosia.vrcft.api.VrcftUiDispatcher
+import moe.lolosia.vrcft.model.VrcftParameterValue
 import moe.lolosia.vrcft.model.VrcftSettings
 import moe.lolosia.vrcft.model.VrcftSnapshot
 import moe.lolosia.vrcpanel.api.VrcPanelOscKind
@@ -31,8 +33,9 @@ import moe.lolosia.vrcpanel.plugin.vrcPanelPluginOrNull
 /**
  * VRC VRCFT 的 keel 入口：作为 vrc-panel 的扩展插件加载。
  *
- * 启用时从插件资源释放并启动内嵌的 VRCFaceTracking.exe，自动分配本机 OSC 端口写入其配置，
- * 再把收到的 `/avatar/parameters/` 参数经 vrc-panel-api（@PublicApi）复用 VRC Panel 的 OSC 通道转发给 VRChat。
+ * 启用时从插件资源释放薄 C# 宿主（加载官方 VRCFaceTracking.Core.dll），必要时先自动下载安装 .NET 运行时，
+ * 自动分配本机 OSC 端口写入 VRCFT 配置，再把收到的 `/avatar/parameters/` 参数经 vrc-panel-api（@PublicApi）
+ * 复用 VRC Panel 的 OSC 通道转发给 VRChat；控制面板统一在 Keel 控制台。
  */
 @KeelPluginMain
 class VrcftPlugin : Plugin {
@@ -70,25 +73,54 @@ class VrcftPlugin : Plugin {
     private var forceRelevantSent = false
     @Volatile
     private var disabled = false
+    @Volatile
+    private var provisioning = false
+    @Volatile
+    private var provisioningMessage = ""
+    @Volatile
+    private var provisioningProgress = -1
+    @Volatile
+    private var dotnetLabel = ""
+    @Volatile
+    private var runtimeDir = ""
+    @Volatile
+    private var hostLogFile = ""
+    @Volatile
+    private var logBuffer: List<String> = emptyList()
+    private var installer: VrcftDotnetInstaller? = null
     private var runtimeStartedAt: TimeMark? = null
+    private var provisionFailedAt: TimeMark? = null
     private val lifecycleMutex = Mutex()
     private val pendingMutex = Mutex()
     private val pending = LinkedHashMap<String, VrcPanelOscMessage>()
     private val latest = LinkedHashMap<String, VrcPanelOscMessage>()
     private var pollJob: Job? = null
     private var flushJob: Job? = null
+    private var provisionJob: Job? = null
 
     private val service = object : VrcftUiApi {
 
         override suspend fun state(): VrcftSnapshot {
             val current = receiver
-            val (count, recent) = pendingMutex.withLock {
-                val lines = latest.entries.toList().takeLast(RECENT_LIMIT).map { (address, message) ->
+            val (count, recentLines, allValues) = pendingMutex.withLock {
+                val entries = latest.entries.toList()
+                val recent = entries.takeLast(RECENT_LIMIT).map { (address, message) ->
                     formatParameter(address, message)
                 }
-                latest.size to lines
+                val all = entries
+                    .map { (address, message) -> VrcftParameterValue(parameterName(address), formatValue(message)) }
+                    .sortedBy { it.name }
+                Triple(latest.size, recent, all)
             }
             val liveRuntime = runtime?.takeIf { it.isRunning() }
+            val logs = buildList {
+                addAll(logBuffer)
+                val tail = VrcftTextFile.readTail(hostLogFile, HOST_LOG_TAIL_BYTES, HOST_LOG_TAIL_LINES)
+                if (tail.isNotEmpty()) {
+                    add("──── VRCFT 运行时日志 ────")
+                    addAll(tail)
+                }
+            }
             return VrcftSnapshot(
                 enabled = settings.enabled,
                 panelAvailable = panelAvailable,
@@ -97,6 +129,10 @@ class VrcftPlugin : Plugin {
                 lastError = listOf(avatarError, runtimeError, forwardError, current?.lastError.orEmpty())
                     .firstOrNull { it.isNotBlank() }
                     .orEmpty(),
+                provisioning = provisioning,
+                provisioningMessage = provisioningMessage,
+                provisioningProgress = provisioningProgress,
+                dotnetRuntime = dotnetLabel,
                 runtimeRunning = liveRuntime != null,
                 runtimePid = liveRuntime?.pid ?: 0,
                 listening = current?.listening == true,
@@ -106,7 +142,9 @@ class VrcftPlugin : Plugin {
                 parameterCount = count,
                 parametersReceived = parametersReceived,
                 parametersForwarded = parametersForwarded,
-                recentParameters = recent,
+                recentParameters = recentLines,
+                parameters = allValues,
+                logs = logs,
             )
         }
 
@@ -153,6 +191,14 @@ class VrcftPlugin : Plugin {
         // 后续 suspend 方法自身走异步桥，可以在 IO 协程里轮询。
         panel = runCatching { ctx.vrcPanelPluginOrNull }.getOrNull()
         disabled = false
+        provisioning = false
+        provisioningMessage = ""
+        provisioningProgress = -1
+        runtimeDir = ""
+        hostLogFile = ""
+        logBuffer = emptyList()
+        dotnetLabel = VrcftDotnet.findInstalled(ctx.dataDir)?.let { runtimeLabel(it) }
+            ?: "未检测到 .NET ${VrcftDotnet.RUNTIME_MAJOR} 运行时（启用后自动下载 ${VrcftDotnet.RUNTIME_VERSION}）"
         pollJob?.cancel()
         pollJob = ctx.scope.launch(ctx.dispatchers.io) {
             while (isActive) {
@@ -161,6 +207,7 @@ class VrcftPlugin : Plugin {
             }
         }
         Log.info("VRC VRCFT 已启用（enabled=${settings.enabled}）")
+        appendLog("VRC VRCFT 已启用（enabled=${settings.enabled}）")
     }
 
     override fun onDisable() {
@@ -169,6 +216,7 @@ class VrcftPlugin : Plugin {
         pollJob = null
         flushJob?.cancel()
         flushJob = null
+        cancelProvisioning()
         runtime?.stop()
         runtime = null
         runtimeStartedAt = null
@@ -189,7 +237,10 @@ class VrcftPlugin : Plugin {
             avatarId = ""
             avatarError = ""
             status = "未找到 VRC Panel 插件（依赖 vrc-panel）"
-            lifecycleMutex.withLock { stopRuntimeState() }
+            lifecycleMutex.withLock {
+                cancelProvisioning()
+                stopRuntimeState()
+            }
             return
         }
         panelAvailable = true
@@ -204,6 +255,7 @@ class VrcftPlugin : Plugin {
         if (avatarError.isBlank() && !bridgeLogged) {
             bridgeLogged = true
             Log.info("已连接 VRC Panel 插件（当前模型：${avatarId.ifBlank { "无" }}）")
+            appendLog("已连接 VRC Panel 插件（当前模型：${avatarId.ifBlank { "无" }}）")
         }
         lifecycleMutex.withLock {
             checkRuntimeHealth()
@@ -219,28 +271,141 @@ class VrcftPlugin : Plugin {
         if (current.isRunning()) return
         val pid = current.pid
         Log.warn("内嵌 VRCFT 已退出（PID=$pid）")
+        appendLog("内嵌 VRCFT 已退出（PID=$pid）")
         runtimeError = "内嵌 VRCFT 进程已退出（PID=$pid）"
         stopRuntimeState()
     }
 
-    /** 按当前设置与桥接状态启停内嵌 VRCFT 运行时、OSC 接收器与转发循环。 */
+    /** 按当前设置与桥接状态启停 .NET 运行时准备、内嵌 VRCFT 宿主、OSC 接收器与转发循环。 */
     private suspend fun syncRuntimeState() {
         val ctx = context ?: return
         val want = settings.enabled && panel != null && !disabled
         val alive = runtime?.isRunning() == true
         if (!want) {
+            cancelProvisioning()
             if (runtime != null || receiver != null) stopRuntimeState()
             return
         }
         if (alive) return
+        if (provisioning) return
         if (runtime != null) stopRuntimeState()
 
-        val runtimeDir = runCatching { ctx.onWorker { ctx.materialize("vrcft") } }
+        val dir = ensureRuntimeDir()
+        if (dir.isBlank()) return
+        val installed = VrcftDotnet.findInstalled(ctx.dataDir)
+        if (installed == null) {
+            val sinceFailure = provisionFailedAt?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
+            if (sinceFailure < PROVISION_RETRY_MS) return
+            startProvisioning(ctx, dir)
+            return
+        }
+        provisionFailedAt = null
+        dotnetLabel = runtimeLabel(installed)
+        startRuntime(ctx, dir, installed)
+    }
+
+    private suspend fun ensureRuntimeDir(): String {
+        runtimeDir.takeIf { it.isNotBlank() }?.let { return it }
+        val ctx = context ?: return ""
+        val dir = runCatching { ctx.onWorker { ctx.materialize("vrcft") } }
             .getOrElse {
                 runtimeError = it.message ?: "释放内嵌 VRCFT 资源失败"
-                return
+                appendLog(runtimeError)
+                return ""
             }
-        val exePath = "$runtimeDir\\VRCFaceTracking.exe"
+        runtimeDir = dir
+        return dir
+    }
+
+    /** 未检测到 .NET 运行时：后台下载、校验并解压到插件 dataDir，UI 期间展示等待状态。 */
+    private fun startProvisioning(ctx: PluginContext, dir: String) {
+        provisioning = true
+        provisioningProgress = 0
+        provisioningMessage = "正在下载 .NET ${VrcftDotnet.RUNTIME_VERSION} 运行时…"
+        runtimeError = ""
+        dotnetLabel = "未检测到 .NET ${VrcftDotnet.RUNTIME_MAJOR} 运行时，正在自动下载 ${VrcftDotnet.RUNTIME_VERSION}"
+        val notice = "未检测到 .NET ${VrcftDotnet.RUNTIME_MAJOR} 运行时，开始自动下载 ${VrcftDotnet.RUNTIME_VERSION}"
+        Log.info(notice)
+        appendLog(notice)
+        provisionJob?.cancel()
+        provisionJob = ctx.scope.launch(ctx.dispatchers.io) {
+            val dataDir = ctx.dataDir
+            VrcftTextFile.mkdirs(dataDir)
+            val install = VrcftDotnetInstaller(
+                scriptPath = "$dir\\${VrcftDotnet.INSTALL_SCRIPT}",
+                targetDir = VrcftDotnet.localDir(dataDir),
+                partFile = VrcftDotnet.installPartFile(dataDir),
+            )
+            installer = install
+            var success = false
+            var failure = ""
+            try {
+                val startError = install.start()
+                if (startError.isNotBlank()) {
+                    failure = startError
+                } else {
+                    var exitCode = -1
+                    while (isActive) {
+                        val bytes = install.downloadedBytes()
+                        if (bytes > 0) {
+                            val percent = ((bytes * 100) / VrcftDotnet.RUNTIME_ZIP_BYTES).toInt().coerceIn(0, 99)
+                            provisioningProgress = percent
+                            provisioningMessage = if (percent >= 95) {
+                                "正在校验并安装 .NET 运行时…"
+                            } else {
+                                "正在下载 .NET ${VrcftDotnet.RUNTIME_VERSION} 运行时…（$percent%）"
+                            }
+                        }
+                        val result = install.poll(INSTALLER_POLL_MS)
+                        if (result.done) {
+                            exitCode = result.exitCode
+                            break
+                        }
+                    }
+                    if (!isActive) return@launch
+                    if (exitCode != 0) {
+                        failure = "安装 .NET 运行时失败（脚本退出码 $exitCode）"
+                    } else if (VrcftDotnet.findLocal(dataDir) == null) {
+                        failure = "安装 .NET 运行时失败：未找到 dotnet.exe"
+                    } else {
+                        success = true
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                failure = e.message ?: "安装 .NET 运行时失败"
+            } finally {
+                install.cancel()
+                if (installer === install) installer = null
+                provisioning = false
+                if (success) {
+                    provisioningProgress = 100
+                    provisioningMessage = "运行时已就绪，正在启动 VRCFT…"
+                    VrcftDotnet.findLocal(dataDir)?.let { dotnetLabel = runtimeLabel(it) }
+                    val done = "已安装 .NET 运行时 ${VrcftDotnet.RUNTIME_VERSION}（本地目录）"
+                    Log.info(done)
+                    appendLog(done)
+                } else {
+                    provisioningProgress = -1
+                    provisioningMessage = ""
+                    if (isActive && failure.isNotBlank()) {
+                        runtimeError = failure
+                        provisionFailedAt = TimeSource.Monotonic.markNow()
+                        Log.warn(failure)
+                        appendLog(failure)
+                    }
+                }
+            }
+            if (success && isActive && !disabled) {
+                runCatching { refreshPanelState() }
+                    .onFailure { Log.warn("安装运行时后刷新状态失败：${it.message}") }
+            }
+        }
+    }
+
+    /** 启动 OSC 接收器与 VRCFT 无头宿主进程。 */
+    private suspend fun startRuntime(ctx: PluginContext, dir: String, installed: VrcftDotnet.Install) {
         val nextReceiver = VrcftOscReceiver(
             ctx = ctx,
             port = 0,
@@ -261,18 +426,24 @@ class VrcftPlugin : Plugin {
             return
         }
         receiver = nextReceiver
+        val logFile = "$dir\\vrcft-host.log"
+        hostLogFile = logFile
         val nextRuntime = VrcftRuntime(
-            exePath = exePath,
-            workingDir = runtimeDir,
+            dotnetExe = installed.dotnetExe,
+            hostDllPath = "$dir\\${VrcftDotnet.HOST_DLL}",
+            logFile = logFile,
+            workingDir = dir,
             outPort = outPort,
             inPort = inPort,
         )
         val error = nextRuntime.start()
         if (error.isNotBlank()) {
             runtimeError = error
+            appendLog(error)
             nextRuntime.stop()
             nextReceiver.stop()
             receiver = null
+            hostLogFile = ""
             return
         }
         if (disabled) {
@@ -292,6 +463,7 @@ class VrcftPlugin : Plugin {
             }
         }
         Log.info("内嵌 VRCFT 已启动：PID=${nextRuntime.pid}，OSC 输出→127.0.0.1:$outPort，输入端口 $inPort")
+        appendLog("内嵌 VRCFT 已启动（PID=${nextRuntime.pid}，${runtimeLabel(installed)}）")
     }
 
     private suspend fun stopRuntimeState() {
@@ -314,6 +486,17 @@ class VrcftPlugin : Plugin {
         forceRelevantSent = false
     }
 
+    private fun cancelProvisioning() {
+        provisionJob?.cancel()
+        provisionJob = null
+        val active = installer
+        installer = null
+        active?.cancel()
+        provisioning = false
+        provisioningMessage = ""
+        provisioningProgress = -1
+    }
+
     /**
      * 向内嵌 VRCFT 发送控制消息：每次轮询重发 `/avatar/change`（VRCFT 对相同 id 直接忽略，
      * 但能覆盖 VRCFT 冷启动期间消息丢失）；启动 8 秒仍无参数时发一次 forceRelevant 兜底。
@@ -321,11 +504,15 @@ class VrcftPlugin : Plugin {
     private fun sendRuntimeControls() {
         val target = runtime ?: return
         if (avatarId.isNotBlank()) target.sendAvatarChange(avatarId)
-        if (!forceRelevantSent && receiver?.packetsReceived == 0L) {
+        // 原生 /tracking/ 参数会被接收器过滤，这里以“已解析到表情参数”为是否收到数据的判断
+        if (!forceRelevantSent && parametersReceived == 0L) {
             val elapsed = runtimeStartedAt?.elapsedNow()
             if (elapsed != null && elapsed.inWholeMilliseconds >= FORCE_RELEVANT_DELAY_MS) {
                 forceRelevantSent = target.sendForceRelevant()
-                Log.info("VRCFT 启动后尚未收到参数，已发送 forceRelevant 兜底")
+                if (forceRelevantSent) {
+                    Log.info("VRCFT 启动后尚未收到参数，已发送 forceRelevant 兜底")
+                    appendLog("VRCFT 启动后尚未收到参数，已发送 forceRelevant 兜底")
+                }
             }
         }
     }
@@ -343,7 +530,9 @@ class VrcftPlugin : Plugin {
         parametersReceived += messages.size
         if (!firstPacketLogged) {
             firstPacketLogged = true
-            Log.info("收到 VRCFT 首包：${messages.first().address}（监听 127.0.0.1:${receiver?.boundPort ?: 0}）")
+            val detail = "收到 VRCFT 首包：${messages.first().address}（监听 127.0.0.1:${receiver?.boundPort ?: 0}）"
+            Log.info(detail)
+            appendLog(detail)
         }
     }
 
@@ -367,16 +556,19 @@ class VrcftPlugin : Plugin {
             if (forwardError.isNotBlank()) {
                 forwardError = ""
                 Log.info("VRCFT OSC 转发已恢复")
+                appendLog("VRCFT OSC 转发已恢复")
             }
         } else if (forwardError != error) {
             forwardError = error
             Log.warn("VRCFT OSC 转发失败：$error")
+            appendLog("VRCFT OSC 转发失败：$error")
         }
     }
 
     private fun buildStatus(): String {
         if (panel == null) return "未找到 VRC Panel 插件（依赖 vrc-panel）"
         if (!settings.enabled) return "未启用"
+        if (provisioning) return provisioningMessage.ifBlank { "正在准备 .NET 运行时…" }
         if (runtime?.isRunning() != true) {
             return runtimeError.ifBlank { "内嵌 VRCFT 未启动" }
         }
@@ -389,22 +581,32 @@ class VrcftPlugin : Plugin {
         }
     }
 
-    private fun formatParameter(address: String, message: VrcPanelOscMessage): String {
-        val name = address.removePrefix("/avatar/parameters/")
-        val text = when (message.kind) {
-            VrcPanelOscKind.BOOL -> message.boolValue.toString()
-            VrcPanelOscKind.INT -> message.intValue.toString()
-            VrcPanelOscKind.FLOAT -> formatFloat(message.floatValue)
-            VrcPanelOscKind.STRING -> message.stringValue
-        }
-        return "$name=$text"
+    private fun runtimeLabel(install: VrcftDotnet.Install): String =
+        if (install.local) "本地安装 .NET ${install.version}" else "系统 .NET ${install.version}"
+
+    private fun parameterName(address: String): String = address.removePrefix("/avatar/parameters/")
+
+    private fun formatValue(message: VrcPanelOscMessage): String = when (message.kind) {
+        VrcPanelOscKind.BOOL -> message.boolValue.toString()
+        VrcPanelOscKind.INT -> message.intValue.toString()
+        VrcPanelOscKind.FLOAT -> formatFloat(message.floatValue)
+        VrcPanelOscKind.STRING -> message.stringValue
     }
+
+    private fun formatParameter(address: String, message: VrcPanelOscMessage): String =
+        "${parameterName(address)}=${formatValue(message)}"
 
     private fun formatFloat(value: Float): String {
         val scaled = round(value * 100f).toInt()
         val sign = if (scaled < 0) "-" else ""
         val abs = kotlin.math.abs(scaled)
         return "$sign${abs / 100}.${(abs % 100).toString().padStart(2, '0')}"
+    }
+
+    private fun appendLog(text: String) {
+        val line = text.trim()
+        if (line.isEmpty()) return
+        logBuffer = (logBuffer + line).takeLast(MAX_LOG_LINES)
     }
 
     private fun applySettings(next: VrcftSettings) {
@@ -425,6 +627,11 @@ class VrcftPlugin : Plugin {
         private const val FLUSH_INTERVAL_MS = 20L
         private const val RECENT_LIMIT = 12
         private const val FORCE_RELEVANT_DELAY_MS = 8000L
+        private const val MAX_LOG_LINES = 200
+        private const val HOST_LOG_TAIL_BYTES = 64 * 1024
+        private const val HOST_LOG_TAIL_LINES = 120
+        private const val INSTALLER_POLL_MS = 200u
+        private const val PROVISION_RETRY_MS = 15_000L
 
         val PAGE = UiPage(
             id = "main",

@@ -5,5 +5,11 @@
   "sha256": "ecca131ff8218612fffa0d3d9f6b3dd95fa1ae98de786914f2935d5a191acc49",
   "size": 67074035,
   "license": "Apache-2.0",
-  "notes": "官方自包含 MSIX（内含 .NET 7 与 Windows App SDK 运行时）；vrc-vrcft 把它嵌入插件资源并在插件启用时释放启动，不依赖系统安装的 VRCFT。"
+  "files": [
+    "VRCFaceTracking.Core.dll",
+    "Newtonsoft.Json.dll",
+    "Microsoft.Extensions.Logging.Abstractions.dll",
+    "fti_osc.dll"
+  ],
+  "notes": "官方自包含 MSIX 只作为上游二进制来源：脚本仅抽取无头宿主所需的 Core 托管程序集与 OSC 原生库（fti_osc.dll），由 vrc-vrcft 的薄 C# 宿主无界面加载；不打包 WinUI 应用与完整 .NET 运行时。"
 }
