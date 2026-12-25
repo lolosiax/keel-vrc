@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.keelPlugin)
 }
 
-group = "moe.lolosia.ovrtranslate"
+group = "moe.lolosia.vrctranslate"
 version = "0.1.0"
 
 keel {
@@ -53,7 +53,7 @@ kotlin {
         compilations.getByName("main").cinterops {
             create("ovrtranslate") {
                 definitionFile.set(project.file("src/nativeInterop/cinterop/ovrtranslate.def"))
-                includeDirs.allHeaders(rootProject.file("native/include"))
+                includeDirs.allHeaders(rootProject.file("vrc-translate/native/include"))
             }
         }
     }
@@ -65,7 +65,7 @@ kotlin {
         commonMain.dependencies {
             api(libs.keel.api)
             api(libs.keel.ui)
-            implementation(project(":core"))
+            implementation(project(":vrc-translate:core"))
         }
         nativeMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
@@ -80,8 +80,8 @@ kotlin {
 val copyNative by tasks.registering(Sync::class) {
     group = "keel"
     description = "把原生引擎 DLL 复制进插件资源目录"
-    dependsOn(":native:nativeBuild")
-    from(rootProject.layout.projectDirectory.dir("native/build/cmake/Release")) {
+    dependsOn(":vrc-translate:native:nativeBuild")
+    from(rootProject.layout.projectDirectory.dir("vrc-translate/native/build/cmake/Release")) {
         include("ovrt_engine.dll")
     }
     into(layout.buildDirectory.dir("generated/pluginResources/native"))
@@ -90,15 +90,15 @@ val copyNative by tasks.registering(Sync::class) {
 val copyUi by tasks.registering(Sync::class) {
     group = "keel"
     description = "把 Compose 控制面板 wasm 产物复制进插件资源目录（通用 WebView 壳读取 ui/）"
-    dependsOn(":ui:wasmJsBrowserDistribution")
-    from(rootProject.layout.projectDirectory.dir("ui/build/dist/wasmJs/productionExecutable"))
+    dependsOn(":vrc-translate:ui:wasmJsBrowserDistribution")
+    from(rootProject.layout.projectDirectory.dir("vrc-translate/ui/build/dist/wasmJs/productionExecutable"))
     into(layout.buildDirectory.dir("generated/pluginResources/ui"))
 }
 
 val copyWhisper by tasks.registering(Sync::class) {
     group = "keel"
     description = "把 whisper-cli 与依赖 DLL 复制进插件资源目录"
-    from(rootProject.layout.projectDirectory.dir("native/whisper"))
+    from(rootProject.layout.projectDirectory.dir("vrc-translate/native/whisper"))
     into(layout.buildDirectory.dir("generated/pluginResources/whisper"))
 }
 

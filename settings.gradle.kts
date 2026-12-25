@@ -50,3 +50,9 @@ project(":vrc-panel:vrc-panel-api").projectDir = file("vrc-panel/keel-plugin-vrc
 include(":vrc-vrcft:core")
 include(":vrc-vrcft:ui")
 include(":vrc-vrcft:keel-plugin-vrc-vrcft")
+
+// vrc-translate：OpenVR 实时翻译（悬浮窗 + ASR + DeepSeek + VRChat OSC）
+include(":vrc-translate:core")
+include(":vrc-translate:ui")
+include(":vrc-translate:native")
+include(":vrc-translate:keel-plugin-vrc-translate")

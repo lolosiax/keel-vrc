@@ -4,7 +4,7 @@ import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
  * 跨平台共享模型与 UI 契约：只有纯 Kotlin，不引用任何平台 API，也不带 Compose。
  *
  * `keel-ui-ksp` 按 `@UiApi` 接口生成 `TranslationUiProxy` 与 `TranslationUiDispatcher`，
- * 分别给 `ui`（wasmJs 页面）和 `keel-plugin-ovrtranslate`（插件侧）消费。
+ * 分别给 `ui`（wasmJs 页面）和 `keel-plugin-vrc-translate`（插件侧）消费。
  */
 plugins {
     alias(libs.plugins.kotlinMultiplatform)

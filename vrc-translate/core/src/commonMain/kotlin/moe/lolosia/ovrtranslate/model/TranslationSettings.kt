@@ -19,7 +19,7 @@ data class LlmConfig(
 )
 
 /**
- * 持久化在 `config/plugins/ovr-translate.yaml` 的全部设置。
+ * 持久化在 `config/plugins/vrc-translate.yaml` 的全部设置。
  *
  * @property systemLanguage 系统音频 ASR 语言：`auto` / `ja` / `en`
  * @property micLanguage 麦克风 ASR 语言：`auto` / `zh` / `ja` / `en`

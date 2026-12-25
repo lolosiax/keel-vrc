@@ -27,7 +27,7 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
-            api(project(":core"))
+            api(project(":vrc-translate:core"))
             implementation(libs.keel.ui)
             implementation(compose.runtime)
             implementation(compose.foundation)

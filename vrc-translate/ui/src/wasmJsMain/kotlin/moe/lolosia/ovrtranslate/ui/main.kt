@@ -22,7 +22,7 @@ fun main() {
             TranslationUiProxy(
                 KeelUiClient(
                     transport = WasmUiTransport(),
-                    pluginId = "ovr-translate",
+                    pluginId = "vrc-translate",
                 ),
             ),
         )

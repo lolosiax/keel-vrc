@@ -2,7 +2,7 @@
  * 原生 DLL 的构建入口。
  *
  * C++ 源码不在 Gradle 的源码集里，这里只负责调 CMake；
- * 产物在 native/build/cmake/Release/，由 keel-plugin-ovrtranslate 的资源同步任务取走。
+ * 产物在 native/build/cmake/Release/，由 keel-plugin-vrc-translate 的资源同步任务取走。
  */
 import java.io.File
 
