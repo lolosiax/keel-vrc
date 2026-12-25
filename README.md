@@ -7,13 +7,13 @@
 | 目录 | 插件 id | 说明 |
 | --- | --- | --- |
 | `vrc-panel/` | `vrc-panel` | SteamVR 悬浮面板与通用悬浮 UI 宿主：VRChat 好友位置、OSC 换装预设、粘滞子轮盘、OSC 路由表、插件 overlay surface（MVVM）；通过 `@PublicApi` 提供 `vrc-panel-api` 契约 |
-| `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 的扩展插件：内嵌 VRCFT 运行时（从插件包释放启动、自动分配 OSC 端口），把表情参数经 VRC Panel 的 OSC 通道转发并展示当前模型状态（`requires = ["vrc-panel"]`） |
+| `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 的扩展插件：薄 C# 无头宿主加载官方 VRCFaceTracking.Core 做表情追踪与 OSC 转发（自动下载 .NET 10 运行时、自动分配端口、优雅退出/崩溃退避），面板含官方模块库与模块图片（`requires = ["vrc-panel"]`） |
 | `vrc-translate/` | `vrc-translate` | 强依赖 `vrc-panel` 的实时翻译：系统音频 / 麦克风 ASR + DeepSeek 翻译，译文经 vrc-panel 通用悬浮窗显示、聊天框经 vrc-panel OSC 通道输出 |
 | `ovr-mock-plugin/` | `ovr-mock` | 开发调试用 OpenVR 模拟器：mock `openvr_api.dll` + 桌面预览窗口 + 键鼠虚拟手柄（按住 R/Alt 展开轮盘，鼠标位移选扇区，点按确认）；仅 `runPlugin` 加载，不进入单 exe |
 
 ## 环境要求
 
-JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel` 与 `vrc-translate` 的原生模块另需 Visual Studio（C++ 桌面负载）+ CMake；`vrc-vrcft` 为纯 Kotlin 插件，但构建时需下载内嵌的 VRCFaceTracking 5.1.1.0 MSIX（官方自包含运行时，目标机无需另装 VRCFT / .NET 7）。Keel `0.3.0-SNAPSHOT` 需已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行 `publishAllToMavenLocal`）。
+JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel` 与 `vrc-translate` 的原生模块另需 Visual Studio（C++ 桌面负载）+ CMake；`vrc-vrcft` 为纯 Kotlin 插件 + 薄 C# 宿主，构建时需 .NET SDK 10 并下载 VRCFaceTracking 5.1.1.0 MSIX 抽取 Core，运行期缺 .NET 10 时自动下载 10.0.16 运行时，目标机无需另装 VRCFT。Keel `0.3.0-SNAPSHOT` 需已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行 `publishAllToMavenLocal`）。
 
 ## 构建与运行
 
@@ -57,4 +57,4 @@ JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel`
 
 ## 第三方说明
 
-- VRCFT 作为外部二进制/运行时依赖，不拷贝上游源码；构建时由 `tools/thirdparty/fetch-vrcft.ps1` 拉取固定版本并校验 SHA-256，随后嵌入 `vrc-vrcft` 的插件包。详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- VRCFT 作为外部二进制依赖，不拷贝上游源码；构建时由 `tools/thirdparty/fetch-vrcft.ps1` 拉取固定版本 MSIX 并校验 SHA-256，仅抽取 Core 与 `fti_osc.dll` 供 `vrc-vrcft` 的薄宿主加载；目标机缺失 .NET 10 运行时由插件自动下载固定版本。详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

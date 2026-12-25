@@ -44,6 +44,16 @@ data class VrcftSnapshot(
     val parameters: List<VrcftParameterValue> = emptyList(),
     /** 最近日志（插件事件 + VRCFT 运行时日志尾部）。 */
     val logs: List<String> = emptyList(),
+    /** 宿主已加载的追踪模块（来自 host-status.json）。 */
+    val modules: List<VrcftModuleStatus> = emptyList(),
+    /** 是否已读到宿主写出的结构化状态（区分“尚未写出”与“确实没有模块”）。 */
+    val hostStatusReady: Boolean = false,
+    /** 追踪是否激活（眼追或面捕模块已初始化）。 */
+    val trackingActive: Boolean = false,
+    /** 眼追是否激活。 */
+    val eyeTrackingActive: Boolean = false,
+    /** 表情/面捕是否激活。 */
+    val faceTrackingActive: Boolean = false,
     /** 追踪模块自带的图片（模块名 → base64 PNG），对应原生主页卡片左侧的 StaticImages。 */
     val moduleImages: Map<String, String> = emptyMap(),
     /** 官方模块库列表与安装状态。 */

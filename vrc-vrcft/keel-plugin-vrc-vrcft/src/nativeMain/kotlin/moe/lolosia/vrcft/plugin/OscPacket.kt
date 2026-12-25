@@ -12,13 +12,13 @@ internal object OscPacket {
     private const val PARAMETER_PREFIX = "/avatar/parameters/"
     private const val BUNDLE_TAG = "#bundle"
 
-    fun parse(bytes: ByteArray): List<VrcPanelOscMessage> {
-        val out = ArrayList<VrcPanelOscMessage>()
+    fun parse(bytes: ByteArray): List<VrcftOscPacket> {
+        val out = ArrayList<VrcftOscPacket>()
         parseElement(bytes, 0, bytes.size, out)
         return out
     }
 
-    private fun parseElement(bytes: ByteArray, from: Int, until: Int, out: MutableList<VrcPanelOscMessage>) {
+    private fun parseElement(bytes: ByteArray, from: Int, until: Int, out: MutableList<VrcftOscPacket>) {
         if (until - from < 4) return
         val cursor = Cursor(bytes, from, until)
         if (cursor.peekString() == BUNDLE_TAG) {
@@ -34,7 +34,8 @@ internal object OscPacket {
             return
         }
         val message = parseMessage(cursor) ?: return
-        out += message
+        val raw = if (from == 0 && until == bytes.size) bytes else bytes.copyOfRange(from, until)
+        out += VrcftOscPacket(message, raw)
     }
 
     private fun parseMessage(cursor: Cursor): VrcPanelOscMessage? {

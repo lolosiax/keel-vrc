@@ -4,10 +4,13 @@ import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.round
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -25,6 +28,7 @@ import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.ui.UiPage
 import moe.lolosia.vrcft.api.VrcftUiApi
 import moe.lolosia.vrcft.api.VrcftUiDispatcher
+import moe.lolosia.vrcft.model.VrcftHostStatus
 import moe.lolosia.vrcft.model.VrcftParameterValue
 import moe.lolosia.vrcft.model.VrcftRegistryState
 import moe.lolosia.vrcft.model.VrcftSettings
@@ -38,8 +42,9 @@ import moe.lolosia.vrcpanel.plugin.vrcPanelPluginOrNull
  * VRC VRCFT 的 keel 入口：作为 vrc-panel 的扩展插件加载。
  *
  * 启用时从插件资源释放薄 C# 宿主（加载官方 VRCFaceTracking.Core.dll），必要时先自动下载安装 .NET 运行时，
- * 自动分配本机 OSC 端口写入 VRCFT 配置，再把收到的 `/avatar/parameters/` 参数经 vrc-panel-api（@PublicApi）
- * 复用 VRC Panel 的 OSC 通道转发给 VRChat；控制面板统一在 Keel 控制台。
+ * 自动分配本机 OSC 端口经启动参数传给宿主（不读写 VRCFT 的 LocalSettings.json），再把收到的
+ * `/avatar/parameters/` 参数经 vrc-panel-api（@PublicApi）复用 VRC Panel 的 OSC 通道转发给 VRChat；
+ * 控制面板统一在 Keel 控制台。
  */
 @KeelPluginMain
 class VrcftPlugin : Plugin {
@@ -92,11 +97,17 @@ class VrcftPlugin : Plugin {
     @Volatile
     private var moduleImageFile = ""
     @Volatile
+    private var hostStatusFile = ""
+    @Volatile
     private var cachedModuleImages: Map<String, String> = emptyMap()
+    @Volatile
+    private var moduleImagesSize: Long = -1L
+    @Volatile
+    private var moduleImagesCheckedAt: TimeMark? = null
     @Volatile
     private var registryFile = ""
     @Volatile
-    private var registryCommandFile = ""
+    private var registryCommandsDir = ""
     @Volatile
     private var registryUploadsDir = ""
     @Volatile
@@ -104,9 +115,14 @@ class VrcftPlugin : Plugin {
     private var installer: VrcftDotnetInstaller? = null
     private var runtimeStartedAt: TimeMark? = null
     private var provisionFailedAt: TimeMark? = null
+    private var runtimeFailCount = 0
+    private var restartNotBefore: TimeMark? = null
+    private var restartDelayMs = 0L
+    private var commandSeq = 0L
     private val lifecycleMutex = Mutex()
     private val pendingMutex = Mutex()
-    private val pending = LinkedHashMap<String, VrcPanelOscMessage>()
+    private val commandMutex = Mutex()
+    private val pendingPackets = LinkedHashMap<String, ByteArray>()
     private val latest = LinkedHashMap<String, VrcPanelOscMessage>()
     private var pollJob: Job? = null
     private var flushJob: Job? = null
@@ -127,6 +143,7 @@ class VrcftPlugin : Plugin {
                 Triple(latest.size, recent, all)
             }
             val liveRuntime = runtime?.takeIf { it.isRunning() }
+            val hostStatus = loadHostStatus(liveRuntime)
             val logs = buildList {
                 addAll(logBuffer)
                 val tail = VrcftTextFile.readTail(hostLogFile, HOST_LOG_TAIL_BYTES, HOST_LOG_TAIL_LINES)
@@ -159,6 +176,11 @@ class VrcftPlugin : Plugin {
                 recentParameters = recentLines,
                 parameters = allValues,
                 logs = logs,
+                modules = hostStatus?.modules.orEmpty(),
+                hostStatusReady = hostStatus != null,
+                trackingActive = hostStatus?.trackingActive == true,
+                eyeTrackingActive = hostStatus?.eyeTrackingActive == true,
+                faceTrackingActive = hostStatus?.faceTrackingActive == true,
                 moduleImages = loadModuleImages(liveRuntime != null),
                 registry = loadRegistry(liveRuntime != null),
             )
@@ -190,10 +212,10 @@ class VrcftPlugin : Plugin {
             val text = command.trim()
             if (text.isEmpty()) return "命令为空"
             if (runtime?.isRunning() != true) return "内嵌 VRCFT 未运行"
-            val path = registryCommandFile
-            if (path.isBlank()) return "模块库通道尚未就绪"
-            VrcftTextFile.mkdirs(path.substringBeforeLast('\\'))
-            if (text.startsWith(UPLOAD_ZIP_PREFIX)) {
+            val dir = registryCommandsDir
+            if (dir.isBlank()) return "模块库通道尚未就绪"
+            VrcftTextFile.mkdirs(dir)
+            val payload = if (text.startsWith(UPLOAD_ZIP_PREFIX)) {
                 val parts = text.split('|', limit = 3)
                 if (parts.size < 3) return "安装包数据不完整"
                 val name = sanitizeZipName(parts[1])
@@ -203,9 +225,16 @@ class VrcftPlugin : Plugin {
                 VrcftTextFile.mkdirs(uploads)
                 val zipPath = "$uploads\\$name"
                 if (!VrcftTextFile.writeBytes(zipPath, bytes)) return "写入安装包失败"
-                return if (VrcftTextFile.writeText(path, "installzip|$zipPath")) "" else "写入模块库命令失败"
+                "installzip|$zipPath"
+            } else {
+                text
             }
-            return if (VrcftTextFile.writeText(path, text)) "" else "写入模块库命令失败"
+            return commandMutex.withLock {
+                commandSeq += 1
+                // 每个命令一个唯一文件，宿主按文件名顺序消费，避免连续操作互相覆盖
+                val file = "$dir\\${commandSeq.toString().padStart(8, '0')}.txt"
+                if (VrcftTextFile.writeTextAtomic(file, payload)) "" else "写入模块库命令失败"
+            }
         }
     }
 
@@ -236,11 +265,16 @@ class VrcftPlugin : Plugin {
         runtimeDir = ""
         hostLogFile = ""
         moduleImageFile = ""
+        hostStatusFile = ""
         cachedModuleImages = emptyMap()
+        moduleImagesSize = -1L
+        moduleImagesCheckedAt = null
         registryFile = ""
-        registryCommandFile = ""
+        registryCommandsDir = ""
         registryUploadsDir = ""
         logBuffer = emptyList()
+        commandSeq = 0L
+        resetRestartBackoff()
         dotnetLabel = VrcftDotnet.findInstalled(ctx.dataDir)?.let { runtimeLabel(it) }
             ?: "未检测到 .NET ${VrcftDotnet.RUNTIME_MAJOR} 运行时（启用后自动下载 ${VrcftDotnet.RUNTIME_VERSION}）"
         pollJob?.cancel()
@@ -264,6 +298,7 @@ class VrcftPlugin : Plugin {
         runtime?.stop()
         runtime = null
         runtimeStartedAt = null
+        resetRestartBackoff()
         receiver?.stop()
         receiver = null
         context?.ui?.unprovide("vrcft")
@@ -284,6 +319,7 @@ class VrcftPlugin : Plugin {
             lifecycleMutex.withLock {
                 cancelProvisioning()
                 stopRuntimeState()
+                resetRestartBackoff()
             }
             return
         }
@@ -309,15 +345,29 @@ class VrcftPlugin : Plugin {
         status = buildStatus()
     }
 
-    /** 用户手动关闭 VRCFT 或进程崩溃时结束本次运行并恢复配置。 */
+    /** 宿主进程退出时清理本次运行；短时间内反复崩溃则退避，避免每 2 秒重启打转。 */
     private suspend fun checkRuntimeHealth() {
         val current = runtime ?: return
-        if (current.isRunning()) return
+        if (current.isRunning()) {
+            if (runtimeFailCount > 0) {
+                val elapsed = runtimeStartedAt?.elapsedNow()?.inWholeMilliseconds ?: 0L
+                if (elapsed >= RUNTIME_STABLE_MS) resetRestartBackoff()
+            }
+            return
+        }
         val pid = current.pid
-        Log.warn("内嵌 VRCFT 已退出（PID=$pid）")
-        appendLog("内嵌 VRCFT 已退出（PID=$pid）")
-        runtimeError = "内嵌 VRCFT 进程已退出（PID=$pid）"
+        val lifetimeMs = runtimeStartedAt?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
         stopRuntimeState()
+        if (lifetimeMs < RUNTIME_STABLE_MS) {
+            deferRestartAfterFailure("内嵌 VRCFT 异常退出（PID=$pid）")
+            Log.warn(runtimeError)
+            appendLog(runtimeError)
+        } else {
+            resetRestartBackoff()
+            runtimeError = "内嵌 VRCFT 进程已退出（PID=$pid）"
+            Log.warn(runtimeError)
+            appendLog(runtimeError)
+        }
     }
 
     /** 按当前设置与桥接状态启停 .NET 运行时准备、内嵌 VRCFT 宿主、OSC 接收器与转发循环。 */
@@ -328,11 +378,21 @@ class VrcftPlugin : Plugin {
         if (!want) {
             cancelProvisioning()
             if (runtime != null || receiver != null) stopRuntimeState()
+            resetRestartBackoff()
             return
         }
         if (alive) return
         if (provisioning) return
         if (runtime != null) stopRuntimeState()
+
+        val retryAt = restartNotBefore
+        if (retryAt != null && retryAt.hasNotPassedNow()) {
+            val remainingMs = (restartDelayMs - retryAt.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L)
+            val remainingSec = ((remainingMs + 999) / 1000).coerceAtLeast(1)
+            runtimeError = "内嵌 VRCFT 异常退出，${remainingSec} 秒后重试"
+            return
+        }
+        restartNotBefore = null
 
         val dir = ensureRuntimeDir()
         if (dir.isBlank()) return
@@ -475,9 +535,12 @@ class VrcftPlugin : Plugin {
         val registryDir = "$dir\\registry"
         hostLogFile = logFile
         moduleImageFile = "$imageDir\\module-images.txt"
+        hostStatusFile = VrcftRuntime.statusFilePath(dir)
         cachedModuleImages = emptyMap()
+        moduleImagesSize = -1L
+        moduleImagesCheckedAt = null
         registryFile = "$registryDir\\registry.json"
-        registryCommandFile = "$registryDir\\registry-command.txt"
+        registryCommandsDir = "$registryDir\\commands"
         registryUploadsDir = "$registryDir\\uploads"
         val nextRuntime = VrcftRuntime(
             dotnetExe = installed.dotnetExe,
@@ -486,17 +549,20 @@ class VrcftPlugin : Plugin {
             workingDir = dir,
             imageDir = imageDir,
             registryDir = registryDir,
+            stopFile = VrcftRuntime.stopFilePath(dir),
             outPort = outPort,
             inPort = inPort,
         )
         val error = nextRuntime.start()
         if (error.isNotBlank()) {
-            runtimeError = error
-            appendLog(error)
             nextRuntime.stop()
             nextReceiver.stop()
             receiver = null
             hostLogFile = ""
+            hostStatusFile = ""
+            deferRestartAfterFailure(error)
+            Log.warn(runtimeError)
+            appendLog(runtimeError)
             return
         }
         if (disabled) {
@@ -529,7 +595,7 @@ class VrcftPlugin : Plugin {
         receiver?.stop()
         receiver = null
         pendingMutex.withLock {
-            pending.clear()
+            pendingPackets.clear()
             latest.clear()
         }
         firstPacketLogged = false
@@ -570,42 +636,57 @@ class VrcftPlugin : Plugin {
         }
     }
 
-    /** 接收协程回调：最新的同地址值覆盖未发出的旧值，等待定时合并转发。 */
-    private suspend fun handleOscMessages(messages: List<VrcPanelOscMessage>) {
+    /** 接收协程回调：最新的同地址原始 OSC 包覆盖未发出的旧包，等待定时合并转发。 */
+    private suspend fun handleOscMessages(packets: List<VrcftOscPacket>) {
         pendingMutex.withLock {
-            for (message in messages) {
-                pending[message.address] = message
-                // 重新插入到末尾，让 latest 的顺序反映最近更新时间
+            for (packet in packets) {
+                val message = packet.message
+                // 重新插入到末尾，让顺序反映最近更新时间
+                pendingPackets.remove(message.address)
+                pendingPackets[message.address] = packet.raw
                 latest.remove(message.address)
                 latest[message.address] = message
             }
         }
-        parametersReceived += messages.size
+        parametersReceived += packets.size
         if (!firstPacketLogged) {
             firstPacketLogged = true
-            val detail = "收到 VRCFT 首包：${messages.first().address}（监听 127.0.0.1:${receiver?.boundPort ?: 0}）"
+            val detail = "收到 VRCFT 首包：${packets.first().message.address}（监听 127.0.0.1:${receiver?.boundPort ?: 0}）"
             Log.info(detail)
             appendLog(detail)
         }
     }
 
-    /** 定时把合并后的参数经 VRC Panel 的 OSC 通道批量发给 VRChat。 */
+    /**
+     * 定时把合并后的原始 OSC 数据包经 Keel Message 原始字节段发给 VRC Panel，由其 OSC 通道发往 VRChat。
+     *
+     * 不经过 @PublicApi 的 CBOR 封装：高频大载荷走 CBOR 在 K/N 上会让每次调用耗时上百毫秒。
+     */
     private suspend fun flushPending() {
-        val batch = pendingMutex.withLock {
-            if (pending.isEmpty()) {
+        val packets = pendingMutex.withLock {
+            if (pendingPackets.isEmpty()) {
                 emptyList()
             } else {
-                val values = pending.values.toList()
-                pending.clear()
+                val values = pendingPackets.values.toList()
+                pendingPackets.clear()
                 values
             }
         }
-        if (batch.isEmpty()) return
-        val target = panel ?: return
-        val error = runCatching { target.sendOscMessages(batch) }
-            .getOrElse { it.message ?: "经 VRC Panel 发送 OSC 失败" }
+        if (packets.isEmpty()) return
+        if (panel == null) return
+        if (disabled || !currentCoroutineContext().isActive) return
+        val frame = VrcftOscRelayFrame.encode(packets)
+        val error = runCatching {
+            val ctx = context ?: error("插件尚未就绪")
+            ctx.server.messenger.post(
+                Message(target = VrcftOscRelayFrame.TARGET, channel = VrcftOscRelayFrame.CHANNEL, payload = frame),
+            )
+            ""
+        }.getOrElse { it.message ?: "经 VRC Panel 发送 OSC 失败" }
+        // 停止/禁用过程中的取消与桥接关闭不是转发异常，不写入 forwardError
+        if (disabled || !currentCoroutineContext().isActive) return
         if (error.isBlank()) {
-            parametersForwarded += batch.size
+            parametersForwarded += packets.size
             if (forwardError.isNotBlank()) {
                 forwardError = ""
                 Log.info("VRCFT OSC 转发已恢复")
@@ -651,18 +732,44 @@ class VrcftPlugin : Plugin {
         val text = VrcftTextFile.readText(path, 2 * 1024 * 1024)
             ?: return VrcftRegistryState(loading = true)
         return runCatching {
-            REGISTRY_JSON.decodeFromString(VrcftRegistryState.serializer(), text)
+            JSON.decodeFromString(VrcftRegistryState.serializer(), text)
         }.getOrElse { VrcftRegistryState(loading = true) }
     }
 
-    /** 读取宿主导出的模块图片清单（模块名|base64）；只在首次可用时读盘并缓存。 */
+    /** 读取宿主写出的结构化运行状态（模块、眼/面追踪是否激活）；pid 不匹配或文件缺失视为尚未就绪。 */
+    private fun loadHostStatus(liveRuntime: VrcftRuntime?): VrcftHostStatus? {
+        if (liveRuntime == null) return null
+        val path = hostStatusFile
+        if (path.isBlank()) return null
+        val text = VrcftTextFile.readText(path, 512 * 1024) ?: return null
+        val status = runCatching {
+            JSON.decodeFromString(VrcftHostStatus.serializer(), text)
+        }.getOrNull() ?: return null
+        if (status.pid != 0 && status.pid != liveRuntime.pid) return null
+        return status
+    }
+
+    /**
+     * 读取宿主导出的模块图片清单（模块名|base64）。
+     * 宿主会持续重写该文件；这里按文件大小变化或每 30 秒重新读取，避免模块安装/重载后图片停留在旧缓存。
+     */
     private fun loadModuleImages(running: Boolean): Map<String, String> {
-        if (!running) return emptyMap()
-        val cached = cachedModuleImages
-        if (cached.isNotEmpty()) return cached
+        if (!running) {
+            moduleImagesSize = -1L
+            moduleImagesCheckedAt = null
+            return emptyMap()
+        }
         val path = moduleImageFile
-        if (path.isBlank()) return emptyMap()
-        val text = VrcftTextFile.readText(path, 8 * 1024 * 1024) ?: return emptyMap()
+        if (path.isBlank()) return cachedModuleImages
+        val size = VrcftTextFile.fileSize(path)
+        if (size <= 0L) return cachedModuleImages
+        val checkedAt = moduleImagesCheckedAt
+        val due = checkedAt == null || checkedAt.elapsedNow() >= MODULE_IMAGE_RECHECK
+        if (size == moduleImagesSize && !due) return cachedModuleImages
+        val text = VrcftTextFile.readText(path, 8 * 1024 * 1024)
+        moduleImagesSize = size
+        moduleImagesCheckedAt = TimeSource.Monotonic.markNow()
+        if (text == null) return cachedModuleImages
         val parsed = text.lineSequence()
             .mapNotNull { line ->
                 val separator = line.indexOf('|')
@@ -673,7 +780,23 @@ class VrcftPlugin : Plugin {
             }
             .toMap()
         if (parsed.isNotEmpty()) cachedModuleImages = parsed
-        return parsed
+        return cachedModuleImages
+    }
+
+    private fun resetRestartBackoff() {
+        runtimeFailCount = 0
+        restartNotBefore = null
+        restartDelayMs = 0L
+    }
+
+    /** 记录一次启动/运行失败并按指数退避（2s 起、翻倍到 30s 封顶），避免崩溃后每 2 秒重启打转。 */
+    private fun deferRestartAfterFailure(message: String) {
+        runtimeFailCount += 1
+        val shift = (runtimeFailCount - 1).coerceAtMost(4)
+        val delayMs = (RESTART_BASE_DELAY_MS shl shift).coerceAtMost(RESTART_MAX_DELAY_MS)
+        restartDelayMs = delayMs
+        restartNotBefore = TimeSource.Monotonic.markNow() + delayMs.milliseconds
+        runtimeError = "$message，${delayMs / 1000} 秒后重试"
     }
 
     private fun runtimeLabel(install: VrcftDotnet.Install): String =
@@ -727,8 +850,12 @@ class VrcftPlugin : Plugin {
         private const val HOST_LOG_TAIL_LINES = 120
         private const val INSTALLER_POLL_MS = 200u
         private const val PROVISION_RETRY_MS = 15_000L
+        private const val RUNTIME_STABLE_MS = 10_000L
+        private const val RESTART_BASE_DELAY_MS = 2_000L
+        private const val RESTART_MAX_DELAY_MS = 30_000L
+        private val MODULE_IMAGE_RECHECK = 30.seconds
         private const val UPLOAD_ZIP_PREFIX = "uploadzip|"
-        private val REGISTRY_JSON = Json { ignoreUnknownKeys = true }
+        private val JSON = Json { ignoreUnknownKeys = true }
 
         val PAGE = UiPage(
             id = "main",

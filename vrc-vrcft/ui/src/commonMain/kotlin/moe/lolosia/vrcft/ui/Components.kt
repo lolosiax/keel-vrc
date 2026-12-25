@@ -207,39 +207,16 @@ internal fun ProgressBar(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * 从宿主日志里识别已加载的追踪模块名（如 Pico4SAFTExtTrackingModule）。
- * 薄宿主只通过日志文件回传运行时状态，这里作为模块卡片的展示数据来源。
- */
-internal fun detectedModules(snapshot: VrcftSnapshot): List<String> {
-    val modules = mutableListOf<String>()
-    val marker = "Loading External Module "
-    snapshot.logs.forEach { line ->
-        val index = line.indexOf(marker)
-        if (index < 0) return@forEach
-        val rest = line.substring(index + marker.length)
-        val name = rest.substringBefore(',').substringBefore(' ').trim()
-        if (name.isNotBlank() && name !in modules) modules += name
-    }
-    return modules
-}
-
-/** 当前是否有收到参数；用来判断模块是否处于激活状态。 */
+/** 追踪是否处于激活状态：以宿主结构化状态（官方模块管理器状态）为准。 */
 internal fun trackingActive(snapshot: VrcftSnapshot): Boolean =
-    snapshot.runtimeRunning && snapshot.parameterCount > 0
+    snapshot.runtimeRunning && snapshot.trackingActive
 
-/** 推断追踪能力文案：参数表里出现 Eye 前缀视为眼追，其余视为面捕。 */
+/** 追踪能力文案：由宿主写出的眼追/面捕激活状态决定，不再按参数名前缀猜测。 */
 internal fun trackingCapabilities(snapshot: VrcftSnapshot): List<String> {
     if (!trackingActive(snapshot)) return emptyList()
-    val names = buildList {
-        addAll(snapshot.parameters.map { it.name })
-        snapshot.recentParameters.forEach { add(it.substringBefore('=')) }
-    }
-    val eye = names.any { it.startsWith("Eye") || it.startsWith("Eyes") }
-    val face = names.any { !it.startsWith("Eye") && !it.startsWith("Eyes") }
     return buildList {
-        if (eye) add("眼追已激活")
-        if (face) add("面捕已激活")
+        if (snapshot.eyeTrackingActive) add("眼追已激活")
+        if (snapshot.faceTrackingActive) add("面捕已激活")
         if (isEmpty()) add("追踪已激活")
     }
 }

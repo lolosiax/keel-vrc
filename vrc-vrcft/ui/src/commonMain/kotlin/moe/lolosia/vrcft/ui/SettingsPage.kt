@@ -73,7 +73,7 @@ internal fun SettingsPage(
         SettingsCard(
             glyph = FluentGlyph.INFO,
             title = "运行时",
-            description = "内嵌 VRCFT 由薄宿主加载官方 VRCFaceTracking.Core；停止或禁用时结束宿主并恢复 OSC 端口配置",
+            description = "内嵌 VRCFT 由薄宿主加载官方 VRCFaceTracking.Core；不修改 LocalSettings.json，停止或禁用时通知宿主优雅退出",
             trailing = {
                 Text(
                     text = snapshot.dotnetRuntime.ifBlank { "未检测到 .NET 运行时" },

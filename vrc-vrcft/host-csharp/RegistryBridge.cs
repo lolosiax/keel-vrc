@@ -20,7 +20,7 @@ internal sealed class RegistryBridge
 
     private readonly string _dir;
     private readonly string _statusFile;
-    private readonly string _commandFile;
+    private readonly string _commandsDir;
     private readonly IModuleDataService _moduleData;
     private readonly ILibManager _libManager;
     private readonly ModuleInstaller _installer;
@@ -39,7 +39,8 @@ internal sealed class RegistryBridge
     {
         _dir = dir;
         _statusFile = Path.Combine(dir, "registry.json");
-        _commandFile = Path.Combine(dir, "registry-command.txt");
+        // 命令用唯一文件名排队，避免连续操作（如快速点赞+安装）互相覆盖
+        _commandsDir = Path.Combine(dir, "commands");
         _moduleData = moduleData;
         _libManager = libManager;
         _installer = new ModuleInstaller(loggerFactory.CreateLogger<ModuleInstaller>());
@@ -63,30 +64,68 @@ internal sealed class RegistryBridge
         try
         {
             Directory.CreateDirectory(_dir);
-            if (File.Exists(_commandFile)) File.Delete(_commandFile);
+            Directory.CreateDirectory(_commandsDir);
+            ClearStaleCommands();
             WriteStatus(loading: true, error: "");
             await RefreshAsync();
             while (true)
             {
-                await Task.Delay(500);
-                if (!File.Exists(_commandFile)) continue;
-                string command = null;
-                try
+                await Task.Delay(300);
+                foreach (var file in PendingCommands())
                 {
-                    command = (await File.ReadAllTextAsync(_commandFile)).Trim();
-                    File.Delete(_commandFile);
+                    string command = null;
+                    try
+                    {
+                        command = (await File.ReadAllTextAsync(file)).Trim();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to read registry command {File}", file);
+                    }
+                    try
+                    {
+                        File.Delete(file);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to delete registry command {File}", file);
+                    }
+                    if (!string.IsNullOrWhiteSpace(command)) await HandleCommandAsync(command);
                 }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to read registry command");
-                }
-                if (!string.IsNullOrWhiteSpace(command)) await HandleCommandAsync(command);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Registry bridge crashed");
             WriteStatus(loading: false, error: ex.Message);
+        }
+    }
+
+    /// <summary>上次运行遗留的命令不再重放，避免重启后突然安装/卸载模块。</summary>
+    private void ClearStaleCommands()
+    {
+        try
+        {
+            foreach (var file in Directory.GetFiles(_commandsDir, "*.txt")) File.Delete(file);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to clear stale registry commands");
+        }
+    }
+
+    /// <summary>按文件名（插件用递增序号命名）顺序返回待处理命令。</summary>
+    private IEnumerable<string> PendingCommands()
+    {
+        try
+        {
+            var files = Directory.GetFiles(_commandsDir, "*.txt");
+            Array.Sort(files, StringComparer.Ordinal);
+            return files;
+        }
+        catch
+        {
+            return Array.Empty<string>();
         }
     }
 

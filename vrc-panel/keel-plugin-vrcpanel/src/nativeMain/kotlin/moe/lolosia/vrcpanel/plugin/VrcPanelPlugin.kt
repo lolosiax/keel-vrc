@@ -115,6 +115,8 @@ class VrcPanelPlugin : Plugin {
     private var actionJob: Job? = null
     private var surfaceEventJob: Job? = null
     private var mockRetryAttempts = 0
+    private var oscRelayChannel: Channel<ByteArray>? = null
+    private var oscRelayJob: Job? = null
 
     private val service = object : VrcPanelUiApi {
 
@@ -325,6 +327,7 @@ class VrcPanelPlugin : Plugin {
 
         startEngine()
         startOsc()
+        startOscRelay()
         ctx.scope.launch(ctx.dispatchers.io) { bootstrap() }
         Log.info("VRC Panel 已启用（运行模式：${settings.runtimeMode}）")
     }
@@ -332,6 +335,7 @@ class VrcPanelPlugin : Plugin {
     override fun onDisable() {
         val ctx = context
         pipeline?.stop()
+        stopOscRelay()
         osc?.stop()
         uiSyncJob?.cancel()
         actionJob?.cancel()
@@ -343,6 +347,13 @@ class VrcPanelPlugin : Plugin {
         ctx?.ui?.unprovide("vrcpanel")
         ctx?.ui?.unregister(PAGE.id)
         Log.info("VRC Panel 已停止")
+    }
+
+    /** 接收扩展插件经 Keel Message 原始字节段发来的高频 OSC 原始包（不经过 CBOR）。 */
+    override fun onMessage(message: Message): ByteArray? {
+        if (message.channel != VrcPanelOscRelay.CHANNEL) return null
+        oscRelayChannel?.trySend(message.payload)
+        return ByteArray(0)
     }
 
     /** 供扩展插件读取当前 VRChat 模型 id（最近一次 `/avatar/change`）。 */
@@ -654,6 +665,30 @@ class VrcPanelPlugin : Plugin {
     private fun startOsc() {
         osc?.start()
         scheduleUiSync()
+    }
+
+    private fun startOscRelay() {
+        val ctx = context ?: return
+        stopOscRelay()
+        val channel = Channel<ByteArray>(capacity = 16)
+        oscRelayChannel = channel
+        oscRelayJob = ctx.scope.launch(ctx.dispatchers.io) {
+            for (frame in channel) {
+                val packets = VrcPanelOscRelay.decode(frame)
+                if (packets.isEmpty()) continue
+                val service = osc ?: continue
+                if (!service.sendRawPackets(packets)) {
+                    Log.warn("OSC 原始包转发失败：${service.lastError.ifBlank { "未知错误" }}")
+                }
+            }
+        }
+    }
+
+    private fun stopOscRelay() {
+        oscRelayJob?.cancel()
+        oscRelayJob = null
+        oscRelayChannel?.close()
+        oscRelayChannel = null
     }
 
     private fun scheduleUiSync() {

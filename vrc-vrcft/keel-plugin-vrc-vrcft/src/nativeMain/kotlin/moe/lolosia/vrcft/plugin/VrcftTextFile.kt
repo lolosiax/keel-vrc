@@ -36,6 +36,31 @@ internal object VrcftTextFile {
 
     fun writeText(path: String, text: String): Boolean = writeBytes(path, text.encodeToByteArray())
 
+    /** 先写临时文件再改名，避免宿主读到写了一半的命令文件。 */
+    fun writeTextAtomic(path: String, text: String): Boolean {
+        val temp = "$path.tmp"
+        if (!writeText(temp, text)) {
+            remove(temp)
+            return false
+        }
+        if (rename(temp, path) != 0) {
+            remove(temp)
+            return false
+        }
+        return true
+    }
+
+    /** 文件字节数；文件不存在返回 -1。 */
+    fun fileSize(path: String): Long {
+        val file = fopen(path, "rb") ?: return -1L
+        try {
+            if (fseek(file, 0, SEEK_END) != 0) return -1L
+            return ftell(file).coerceAtLeast(0).toLong()
+        } finally {
+            fclose(file)
+        }
+    }
+
     fun writeBytes(path: String, bytes: ByteArray): Boolean {
         val file = fopen(path, "wb") ?: return false
         try {

@@ -170,6 +170,53 @@ internal class OscService(
         }
     }
 
+    /** 原样转发已编码的 OSC 数据包（vrc-vrcft 高频参数流），按地址匹配 outbound 路由。 */
+    fun sendRawPackets(packets: List<ByteArray>): Boolean {
+        if (packets.isEmpty()) return true
+        val fd = socket(AF_INET, SOCK_DGRAM, 0)
+        if (fd.toLong() < 0) {
+            lastError = "创建 OSC 发送 socket 失败"
+            return false
+        }
+        try {
+            val routes = routesProvider().filter {
+                it.enabled && it.direction.equals("outbound", ignoreCase = true) && it.port in 1..65535
+            }
+            return memScoped {
+                var ok = true
+                for (packet in packets) {
+                    if (packet.isEmpty()) continue
+                    if (!sendPacket(fd, host, port, packet)) {
+                        lastError = "OSC 发送失败（原始数据包）"
+                        ok = false
+                        break
+                    }
+                    if (routes.isEmpty()) continue
+                    val address = readAddress(packet) ?: continue
+                    for (route in routes) {
+                        if (!routeMatches(route, address)) continue
+                        val routeHost = route.host.trim().ifBlank { "127.0.0.1" }
+                        if (routeHost == host && route.port == port) continue
+                        if (!sendPacket(fd, routeHost, route.port, packet)) {
+                            lastRouteError = "OSC 路由 ${route.name.ifBlank { route.id }} 发送失败：$address"
+                            Log.warn(lastRouteError)
+                        }
+                    }
+                }
+                ok
+            }
+        } finally {
+            closesocket(fd)
+        }
+    }
+
+    private fun readAddress(packet: ByteArray): String? {
+        var end = 0
+        while (end < packet.size && packet[end] != 0.toByte()) end++
+        if (end <= 0) return null
+        return packet.decodeToString(0, end)
+    }
+
     private fun sendPacket(fd: ULong, targetHost: String, targetPort: Int, packet: ByteArray): Boolean = memScoped {
         val destination = alloc<sockaddr_in>()
         memset(destination.ptr, 0, sizeOf<sockaddr_in>().convert())

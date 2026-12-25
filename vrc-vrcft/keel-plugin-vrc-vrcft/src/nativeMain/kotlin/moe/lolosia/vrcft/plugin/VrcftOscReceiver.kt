@@ -10,7 +10,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
-import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
 import platform.posix.*
 
 /**
@@ -21,7 +20,7 @@ import platform.posix.*
 internal class VrcftOscReceiver(
     private val ctx: PluginContext,
     private val port: Int,
-    private val onMessages: suspend (List<VrcPanelOscMessage>) -> Unit,
+    private val onMessages: suspend (List<VrcftOscPacket>) -> Unit,
     private val onStatusChanged: () -> Unit,
 ) {
     @Volatile

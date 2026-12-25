@@ -1,5 +1,6 @@
 package moe.lolosia.vrcft.ui.port
 
+import moe.lolosia.vrcft.model.VrcftModuleStatus
 import moe.lolosia.vrcft.model.VrcftParameterValue
 import moe.lolosia.vrcft.model.VrcftSettings
 import moe.lolosia.vrcft.model.VrcftSnapshot
@@ -32,6 +33,22 @@ class MockVrcftPort : VrcftPort {
             "──── VRCFT 运行时日志 ────",
             "[Mock] VRCFT 运行时启动",
         ),
+        modules = if (settings.enabled) {
+            listOf(
+                VrcftModuleStatus(
+                    name = "Mock Tracking Module",
+                    active = true,
+                    usingEye = true,
+                    usingExpression = true,
+                ),
+            )
+        } else {
+            emptyList()
+        },
+        hostStatusReady = settings.enabled,
+        trackingActive = settings.enabled,
+        eyeTrackingActive = settings.enabled,
+        faceTrackingActive = settings.enabled,
     )
 
     override suspend fun settings(): VrcftSettings = settings

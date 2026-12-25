@@ -110,17 +110,12 @@ internal sealed class HostLocalSettingsService : ILocalSettingsService
     {
         if (IsOverriddenKey(key)) return;
         await EnsureLoadedAsync();
+        // 宿主没有校准/设置编辑界面，官方 Core 退出时会把旧格式校准迁移并回写；
+        // 为保证不改动用户现有 LocalSettings.json，这里只更新进程内缓存、不落盘。
         var serialized = await Json.StringifyAsync(value);
         lock (_gate)
         {
             _settings[key] = serialized;
         }
-        await Task.Run(() =>
-        {
-            lock (_gate)
-            {
-                _files.Save(_folder, FileName, _settings);
-            }
-        });
     }
 }

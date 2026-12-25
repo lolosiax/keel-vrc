@@ -1,4 +1,8 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using VRCFaceTracking;
 using VRCFaceTracking.Core.Library;
@@ -22,6 +26,9 @@ internal static class Program
         int? inPort = null;
         string address = null;
         string registryDir = null;
+        string stopFile = null;
+        string statusFile = null;
+        var parentPid = 0;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--log-file" && i + 1 < args.Length)
@@ -47,6 +54,18 @@ internal static class Program
             else if (args[i] == "--registry-dir" && i + 1 < args.Length)
             {
                 registryDir = args[++i];
+            }
+            else if (args[i] == "--stop-file" && i + 1 < args.Length)
+            {
+                stopFile = args[++i];
+            }
+            else if (args[i] == "--status-file" && i + 1 < args.Length)
+            {
+                statusFile = args[++i];
+            }
+            else if (args[i] == "--parent-pid" && i + 1 < args.Length && int.TryParse(args[++i], out var pp))
+            {
+                parentPid = pp;
             }
         }
 
@@ -88,6 +107,7 @@ internal static class Program
                 name.Name is "VRCFaceTracking" or "VRCFaceTracking.Core" ? coreAssembly : null;
             libManager.Initialize();
             ExportModuleImages(libManager, imageDir, logger);
+            HostStatusWriter.Start(statusFile, libManager, logger);
             RegistryBridge.Start(registryDir, moduleData, libManager, loggerFactory, logger);
 
             using var exit = new ManualResetEventSlim(false);
@@ -97,11 +117,51 @@ internal static class Program
                 exit.Set();
             };
             AppDomain.CurrentDomain.ProcessExit += (_, _) => exit.Set();
-            exit.Wait();
 
-            logger.LogInformation("VRC VRCFT headless host shutting down...");
-            await main.Teardown();
-            osc.Teardown();
+            // 插件停止时会写 stop 文件；父进程（Keel 宿主）被强杀时靠父进程存活检查兜底退出
+            var shutdownReason = "process-exit";
+            while (!exit.Wait(200))
+            {
+                if (HasStopFile(stopFile))
+                {
+                    shutdownReason = "stop-file";
+                    break;
+                }
+                if (!ParentAlive(parentPid))
+                {
+                    shutdownReason = "parent-exited";
+                    break;
+                }
+            }
+
+            logger.LogInformation("VRC VRCFT headless host shutting down ({Reason})...", shutdownReason);
+            if (!string.IsNullOrWhiteSpace(stopFile))
+            {
+                try
+                {
+                    File.Delete(stopFile);
+                }
+                catch
+                {
+                    // 删除失败不影响退出，插件下次启动前也会清理
+                }
+            }
+            try
+            {
+                await main.Teardown();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to tear down main loop");
+            }
+            try
+            {
+                osc.Teardown();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to tear down OSC");
+            }
             logger.LogInformation("VRC VRCFT headless host stopped");
             return 0;
         }
@@ -112,9 +172,49 @@ internal static class Program
         }
     }
 
+    private static bool HasStopFile(string stopFile)
+    {
+        if (string.IsNullOrWhiteSpace(stopFile)) return false;
+        try
+        {
+            return File.Exists(stopFile);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool ParentAlive(int parentPid)
+    {
+        if (parentPid <= 0) return true;
+        try
+        {
+            using var parent = Process.GetProcessById(parentPid);
+            return !parent.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (Win32Exception)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        catch
+        {
+            // 查询瞬时失败时按仍存活处理，避免宿主误退出
+            return true;
+        }
+    }
+
     /// <summary>
-    /// 把追踪模块自带的界面图片（StaticImages，如 Pico 模块的 pico-hmd.png）导出给 Keel 面板。
-    /// 薄宿主不加载 WinUI，用“模块名|base64”文本文件传递，面板据此还原原生主页卡片左侧的图片。
+    /// 把追踪模块自带的界面图片（StaticImages，如 Pico 模块的 pico-hmd.png）持续导出给 Keel 面板。
+    /// 薄宿主不加载 WinUI，用“模块名|base64”文本文件传递；模块安装/重载后图片变化时重写。
     /// </summary>
     private static void ExportModuleImages(UnifiedLibManager libManager, string imageDir, ILogger logger)
     {
@@ -124,12 +224,19 @@ internal static class Program
             try
             {
                 Directory.CreateDirectory(imageDir);
-                var target = Path.Combine(imageDir, "module-images.txt");
-                File.Delete(target);
-                // 模块可能要等追踪软件（如 PICO Connect）启动后才初始化成功，这里持续轮询直到拿到图片
-                for (var attempt = 0; attempt < 3600; attempt++)
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to create module image directory");
+                return;
+            }
+            var target = Path.Combine(imageDir, "module-images.txt");
+            string lastDigest = null;
+            while (true)
+            {
+                await Task.Delay(1000);
+                try
                 {
-                    await Task.Delay(1000);
                     List<ModuleMetadata> withImages;
                     try
                     {
@@ -139,10 +246,11 @@ internal static class Program
                     }
                     catch
                     {
+                        // 模块集合正在初始化/重载，下一轮再试
                         continue;
                     }
                     if (withImages == null || withImages.Count == 0) continue;
-                    var builder = new System.Text.StringBuilder();
+                    var builder = new StringBuilder();
                     foreach (var meta in withImages)
                     {
                         var image = meta.StaticImages.FirstOrDefault(stream => stream != null);
@@ -164,14 +272,19 @@ internal static class Program
                         }
                     }
                     if (builder.Length == 0) continue;
-                    File.WriteAllText(target, builder.ToString(), new System.Text.UTF8Encoding(false));
+                    var content = builder.ToString();
+                    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
+                    if (digest == lastDigest) continue;
+                    var temp = target + ".tmp";
+                    File.WriteAllText(temp, content, new UTF8Encoding(false));
+                    File.Move(temp, target, true);
+                    lastDigest = digest;
                     logger.LogInformation("Exported module images: {Count}", withImages.Count);
-                    return;
                 }
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to export module images");
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to export module images");
+                }
             }
         });
     }

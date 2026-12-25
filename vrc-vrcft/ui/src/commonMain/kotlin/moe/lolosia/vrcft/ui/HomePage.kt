@@ -54,7 +54,7 @@ internal fun HomePage(
         lastForwarded = snapshot.parametersForwarded
     }
 
-    val modules = detectedModules(snapshot)
+    val modules = snapshot.modules
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -62,15 +62,17 @@ internal fun HomePage(
             .padding(horizontal = 24.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        modules.forEach { name ->
-            // 模块初始化成功后宿主导出的键是显示名（如 "Pico 4 Pro / Enterprise"），
-            // 日志里解析到的是类型名；只有一个模块时直接按显示名/图片配对。
+        modules.forEach { module ->
+            // 结构化状态的 Name 与图片导出的键都来自 ModuleMetadata.Name（显示名，如 "Pico 4 Pro / Enterprise"）；
+            // 仅当名称对不上且只有一个模块/一张图片时按顺序配对。
+            val name = module.name
             val exactImage = snapshot.moduleImages[name]
             val singleModuleImage = exactImage == null && modules.size == 1 && snapshot.moduleImages.size == 1
             val displayName = if (singleModuleImage) snapshot.moduleImages.keys.first() else name
             ModuleCard(
                 name = displayName,
                 snapshot = snapshot,
+                active = snapshot.runtimeRunning && module.active,
                 imageBase64 = exactImage ?: if (singleModuleImage) snapshot.moduleImages.values.first() else null,
             )
         }
@@ -85,7 +87,7 @@ internal fun HomePage(
                 actionText = "前往设置",
                 onAction = onOpenSettings,
             )
-        } else if (snapshot.runtimeRunning && modules.isEmpty() && !dismissedModules) {
+        } else if (snapshot.runtimeRunning && snapshot.hostStatusReady && modules.isEmpty() && !dismissedModules) {
             WarningBlock(
                 title = "没有安装模块",
                 description = "您似乎没有安装任何模块。",
@@ -103,8 +105,7 @@ internal fun HomePage(
 
 @OptIn(ExperimentalEncodingApi::class)
 @Composable
-private fun ModuleCard(name: String, snapshot: VrcftSnapshot, imageBase64: String?) {
-    val active = trackingActive(snapshot)
+private fun ModuleCard(name: String, snapshot: VrcftSnapshot, active: Boolean, imageBase64: String?) {
     val moduleImage: ImageBitmap? = remember(imageBase64) {
         imageBase64?.let { encoded ->
             runCatching {

@@ -114,7 +114,7 @@ keel-vrc/
 # 对外 @PublicApi 契约工件（发布到本机 mavenLocal）
 .\gradlew.bat :vrc-panel:vrc-panel-api:publishToMavenLocal
 
-# 开发启动（vrc-vrcft 会自动先打包同仓 vrc-panel 的 .keel；vrc-panel / vrc-translate 会同时加载 ovr-mock-plugin）
+# 开发启动（vrc-vrcft 会自动先打包同仓 vrc-panel 的 .keel；vrc-panel 的 keelRun 同进程加载 ovr-mock-plugin、vrc-translate 与 vrc-vrcft；vrc-translate 加载 ovr-mock-plugin）
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 .\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 .\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
