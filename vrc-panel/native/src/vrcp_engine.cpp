@@ -1,5 +1,5 @@
 // vrcp_engine.dll 的 C ABI 门面：生命周期、线程管理、UI 模型写入。
-// 窗口与 RmlUi 细节在 vrcp_ui.cpp；两个文件只通过 vrcp_internal.h 共享状态。
+// OpenVR/RmlUi 细节在 vrcp_openvr.cpp，surface 注册表写入在 vrcp_surfaces.cpp；通过 vrcp_internal.h 共享状态。
 #include "vrcp_internal.h"
 
 #include <windows.h>
@@ -40,7 +40,16 @@ void SignalExit() {
     std::lock_guard<std::mutex> lock(s.mutex);
     s.running = false;
     s.hwnd = nullptr;
+    s.native_context = {};
     s.cv.notify_all();
+}
+
+void ClearSurfaces() {
+    EngineShared& s = Shared();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.surfaces.clear();
+    s.touches.clear();
+    ++s.surfaces_revision;
 }
 
 }  // namespace vrcp
@@ -81,13 +90,10 @@ int32_t vrcp_engine_start(const vrcp_config* config) {
     if (previous.joinable()) previous.join();
 
     vrcp_config sanitized = *config;
-    if (sanitized.window_width <= 0) sanitized.window_width = 1120;
-    if (sanitized.window_height <= 0) sanitized.window_height = 760;
-    if (sanitized.display_mode == VRCP_DISPLAY_DEFAULT) sanitized.display_mode = VRCP_DISPLAY_WINDOW;
-    if (sanitized.display_mode != VRCP_DISPLAY_WINDOW && sanitized.display_mode != VRCP_DISPLAY_OPENVR) {
-        vrcp::SetLastError("未知的 display_mode（支持 1=桌面预览窗口 / 2=OpenVR 悬浮窗）");
-        return VRCP_E_INVALID_ARG;
-    }
+    sanitized.data_dir[sizeof(sanitized.data_dir) - 1] = '\0';
+    sanitized.openvr_dll[sizeof(sanitized.openvr_dll) - 1] = '\0';
+    sanitized.ui_dir[sizeof(sanitized.ui_dir) - 1] = '\0';
+    sanitized.font_path[sizeof(sanitized.font_path) - 1] = '\0';
 
     {
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -97,18 +103,23 @@ int32_t vrcp_engine_start(const vrcp_config* config) {
         s.init_code = VRCP_OK;
         s.hwnd = nullptr;
         s.running = true;
-        s.thread = std::thread([sanitized]() { vrcp::RunUiWindow(sanitized); });
+        s.native_context = {};
+        s.generation += 1;
+        s.surfaces.clear();
+        s.touches.clear();
+        ++s.surfaces_revision;
+        s.thread = std::thread([sanitized]() { vrcp::RunUiOverlay(sanitized); });
     }
 
     std::unique_lock<std::mutex> lock(s.mutex);
     const bool ready = s.cv.wait_for(lock, std::chrono::seconds(20), [&s]() { return s.init_done || !s.running; });
     if (!ready) {
-        s.last_error = "窗口初始化超时";
+        s.last_error = "悬浮窗初始化超时";
         return VRCP_E_INIT;
     }
     if (s.init_code != VRCP_OK) {
         const int32_t code = s.init_code;
-        // 等初始化失败的线程彻底收尾，避免紧接着的重试（如 OpenVR 失败后回退桌面窗口）撞上 ALREADY_RUNNING
+        // 等初始化失败的线程彻底收尾，避免紧接着的重试撞上 ALREADY_RUNNING
         std::thread failed = std::move(s.thread);
         lock.unlock();
         if (failed.joinable()) failed.join();
@@ -140,6 +151,10 @@ int32_t vrcp_engine_stop(void) {
     std::lock_guard<std::mutex> lock(s.mutex);
     s.running = false;
     s.hwnd = nullptr;
+    s.native_context = {};
+    s.surfaces.clear();
+    s.touches.clear();
+    ++s.surfaces_revision;
     return VRCP_OK;
 }
 

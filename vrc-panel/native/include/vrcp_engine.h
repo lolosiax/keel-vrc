@@ -1,12 +1,13 @@
 /*
  * VRC Panel 原生引擎的 C ABI。
  *
- * 阶段目标：用 Win32 + D3D11 + RmlUi 打开桌面预览窗口，临时替代 OpenVR 悬浮窗；
- * 后续在同一套模型/动作协议上补 OpenVR Overlay 与 VR 输入，Kotlin 侧无需改调用方式。
+ * 只保留 OpenVR 后端：加载 openvr_api.dll，渲染本地 Dashboard / HMD 面板、轮盘，
+ * 并为其它插件托管通用悬浮 UI surface（RML/RCSS + ViewModel）。
+ * 无 VR 设备时的调试由 ovr-mock-plugin 提供的 mock openvr_api.dll 承担。
  *
  * 职责边界：
- *   - 原生只负责窗口/渲染/输入与 RmlUi 数据模型；
- *   - VRChat API / Pipeline / OSC / 日志监听 / 预设存留在 Kotlin 插件侧；
+ *   - 原生只负责 OpenVR 生命周期、D3D11/RmlUi 渲染、输入与通用 surface 管理；
+ *   - VRChat API / Pipeline / OSC / 路由表 / 日志监听 / 预设存留在 Kotlin 插件侧；
  *   - 结构体布局唯一来源是本文件，改字段先改这里，再同步 .cpp 与 Kotlin cinterop。
  */
 #ifndef VRCP_ENGINE_H
@@ -35,23 +36,14 @@ extern "C" {
 #define VRCP_E_NOT_IMPLEMENTED (-4)
 #define VRCP_E_INIT (-5)
 #define VRCP_E_IO (-6)
-
-/* display_mode：0 按默认（桌面窗口）；1 桌面预览窗口；2 OpenVR 悬浮窗（后续实现） */
-#define VRCP_DISPLAY_DEFAULT 0
-#define VRCP_DISPLAY_WINDOW 1
-#define VRCP_DISPLAY_OPENVR 2
+#define VRCP_E_NOT_FOUND (-7)
 
 typedef struct vrcp_config {
     char data_dir[520];          /* 插件数据目录（UTF-8） */
     char openvr_dll[520];        /* 手动指定 openvr_api.dll；留空自动从 SteamVR 目录查找 */
     char ui_dir[520];            /* panel.rml / panel.rcss 所在目录（UTF-8） */
     char font_path[520];         /* 指定字体文件；留空自动查找系统 CJK 字体 */
-    char osc_host[128];          /* VRChat OSC 目标地址，默认 127.0.0.1 */
-    int32_t osc_port;            /* VRChat OSC 输入端口，默认 9000 */
-    int32_t overlay_enabled;     /* 非 0 表示启用悬浮窗 */
-    int32_t display_mode;        /* VRCP_DISPLAY_* */
-    int32_t window_width;        /* 桌面窗口逻辑宽度（dp），<=0 用默认 1120 */
-    int32_t window_height;       /* 桌面窗口逻辑高度（dp），<=0 用默认 760 */
+    int32_t overlay_enabled;     /* 非 0 表示启用 HMD 跟随悬浮窗 */
     int32_t wheel_enabled;       /* 非 0 启用左 X 径向轮盘（需在 SteamVR 中解绑 VRChat 的左 X 静音） */
     double overlay_offset_x;     /* HMD 坐标系左右偏移（米） */
     double overlay_offset_y;     /* HMD 坐标系上下偏移（米） */
@@ -60,53 +52,130 @@ typedef struct vrcp_config {
     double overlay_opacity;      /* 整体不透明度 0.1 ~ 1.0 */
 } vrcp_config;
 
-/* 启动 / 停止引擎；start 阻塞到窗口线程完成初始化或失败。 */
+/* 启动 / 停止引擎；start 阻塞到 OpenVR 初始化完成或失败。 */
 VRCP_ENGINE_API int32_t vrcp_engine_start(const vrcp_config* config);
 VRCP_ENGINE_API int32_t vrcp_engine_stop(void);
 VRCP_ENGINE_API int32_t vrcp_engine_is_running(void);
 VRCP_ENGINE_API const char* vrcp_engine_last_error(void);
 
 /* ------------------------------------------------------------------------- */
-/* 悬浮窗 UI 数据模型（任意线程可调，内部排队到窗口线程应用）                    */
+/* 低层逃生口：当前 OpenVR / D3D11 会话的原始指针                              */
+/* 调用方每次使用前校验 abi_version 与 generation；引擎重启后旧指针立即失效。   */
+/* ------------------------------------------------------------------------- */
+#define VRCP_NATIVE_OVERLAY_CONTEXT_VERSION 1
+
+typedef struct vrcp_native_overlay_context {
+    uint32_t abi_version;
+    uint32_t generation;
+    void* vr_system;      /* IVRSystem* */
+    void* vr_overlay;     /* IVROverlay* */
+    void* vr_input;       /* IVRInput* */
+    void* d3d_device;     /* ID3D11Device*，可选 */
+    void* d3d_context;    /* ID3D11DeviceContext*，可选，非线程安全 */
+} vrcp_native_overlay_context;
+
+VRCP_ENGINE_API int32_t vrcp_engine_get_native_context(vrcp_native_overlay_context* out);
+
+/* ------------------------------------------------------------------------- */
+/* 主面板 UI 数据模型（任意线程可调，内部排队到渲染线程应用）                    */
 /* ------------------------------------------------------------------------- */
 
-/* 顶部账号标签（如「未登录」或显示名）。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_account(const char* account);
-/* 状态行（如「已连接 VRChat API」）。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_status(const char* status);
-/* 汇总信息（如「在线 12 · 实例 4」）。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_summary(const char* summary);
-/* 提示 / 错误条；空串表示隐藏。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_notice(const char* notice);
-/* 底部说明（OSC、模式等）。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_footer(const char* footer);
-/* 是否显示「正在加载」占位。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_loading(int32_t loading);
 
-/* 列表行：好友页每行一个实例，换装页每行一个预设；按钮动作由行自带。 */
 typedef struct vrcp_instance_row {
-    char key[192];               /* 主按钮动作参数（实例 location / 预设 id 等） */
-    char title[192];             /* 主标题（世界名 / 预设名） */
-    char meta[192];              /* 副标题（实例类型·地区·好友数 / 参数数量） */
-    char friends[256];           /* 第三行摘要（好友昵称 / 参数值摘要） */
-    char primary_action[32];     /* 主按钮动作名，例如 join / apply-preset */
-    char primary_label[32];      /* 主按钮文字，例如 加入 / 应用 */
-    char secondary_action[32];   /* 次按钮动作名，例如 request-invite / delete-preset */
-    char secondary_label[32];    /* 次按钮文字，例如 求邀 / 删除 */
-    char secondary_arg[192];     /* 次按钮动作参数（可为空） */
+    char key[192];
+    char title[192];
+    char meta[192];
+    char friends[256];
+    char primary_action[32];
+    char primary_label[32];
+    char secondary_action[32];
+    char secondary_label[32];
+    char secondary_arg[192];
 } vrcp_instance_row;
 
-/* 覆盖列表；rows 为空或 count<=0 表示清空。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_instances(const vrcp_instance_row* rows, int32_t count);
-
-/* 列表为空时的提示标题与说明（切换好友 / 换装页时由插件设置）。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_empty_hint(const char* title, const char* description);
 
-/* 窗口内按钮动作回调；action 为动作名，arg 为附加参数（没有时为空串）。 */
 typedef void (*vrcp_ui_action_callback)(void* user_data, const char* action, const char* arg);
-
-/* 注册动作回调；在窗口线程同步触发，回调内不要做阻塞操作。 */
 VRCP_ENGINE_API int32_t vrcp_ui_set_action_callback(vrcp_ui_action_callback callback, void* user_data);
+
+/* ------------------------------------------------------------------------- */
+/* 通用悬浮 UI Surface（MVVM：View = RML/RCSS，ViewModel = 标量 + 行列表）        */
+/* ------------------------------------------------------------------------- */
+
+#define VRCP_SURFACE_INPUT_NONE 0
+#define VRCP_SURFACE_INPUT_POINTER 1
+#define VRCP_SURFACE_INPUT_TOUCH 2
+#define VRCP_SURFACE_INPUT_STEAMVR 3 /* 预留 */
+
+#define VRCP_SCALAR_STRING 0
+#define VRCP_SCALAR_NUMBER 1
+#define VRCP_SCALAR_BOOL 2
+
+#define VRCP_TOUCH_MOVE 0
+#define VRCP_TOUCH_DOWN 1
+#define VRCP_TOUCH_UP 2
+
+typedef struct vrcp_surface_desc {
+    char key[128];            /* 插件内唯一，如 "vrc-translate.main" */
+    char title[192];
+    int32_t width;            /* 像素 */
+    int32_t height;
+    int32_t visible;
+    int32_t interactive;
+    int32_t click_through;    /* 非 0 表示不参与命中测试/事件穿透 */
+    int32_t input_mode;       /* VRCP_SURFACE_INPUT_* */
+    double offset_x;          /* HMD 相对变换 */
+    double offset_y;
+    double distance;
+    double scale;
+    double opacity;
+} vrcp_surface_desc;
+
+/* surface 事件：type = "action" / "pointer" / "touch" / "input"；在渲染线程同步触发。 */
+typedef void (*vrcp_surface_event_callback)(void* user_data,
+                                            const char* key,
+                                            const char* type,
+                                            const char* action,
+                                            const char* arg,
+                                            float x,
+                                            float y,
+                                            int32_t state);
+
+VRCP_ENGINE_API int32_t vrcp_surface_set_event_callback(vrcp_surface_event_callback callback, void* user_data);
+
+VRCP_ENGINE_API int32_t vrcp_surface_create(const vrcp_surface_desc* desc);
+VRCP_ENGINE_API int32_t vrcp_surface_destroy(const char* key);
+VRCP_ENGINE_API int32_t vrcp_surface_set_document(const char* key, const char* rml, const char* rcss);
+
+VRCP_ENGINE_API int32_t vrcp_surface_view_model_begin(const char* key);
+VRCP_ENGINE_API int32_t vrcp_surface_view_model_scalar(const char* key, const char* name, int32_t kind, const char* text);
+VRCP_ENGINE_API int32_t vrcp_surface_view_model_row_begin(const char* key, const char* list_name);
+VRCP_ENGINE_API int32_t vrcp_surface_view_model_row_field(const char* key, const char* field, const char* value);
+VRCP_ENGINE_API int32_t vrcp_surface_view_model_end(const char* key);
+
+VRCP_ENGINE_API int32_t vrcp_surface_resize(const char* key, int32_t width, int32_t height);
+VRCP_ENGINE_API int32_t vrcp_surface_set_transform(const char* key,
+                                                   double offset_x,
+                                                   double offset_y,
+                                                   double distance,
+                                                   double scale,
+                                                   double opacity);
+VRCP_ENGINE_API int32_t vrcp_surface_set_visible(const char* key, int32_t visible);
+VRCP_ENGINE_API int32_t vrcp_surface_set_input(const char* key,
+                                               int32_t input_mode,
+                                               int32_t interactive,
+                                               int32_t click_through);
+VRCP_ENGINE_API int32_t vrcp_surface_simulate_touch(const char* key, float x, float y, int32_t state);
+
+/* 触觉脉冲：封装 IVRSystem::TriggerHapticPulse；mock 后端在预览窗口回显。 */
+VRCP_ENGINE_API int32_t vrcp_haptic_pulse(int32_t hand, double duration_seconds);
 
 #ifdef __cplusplus
 }

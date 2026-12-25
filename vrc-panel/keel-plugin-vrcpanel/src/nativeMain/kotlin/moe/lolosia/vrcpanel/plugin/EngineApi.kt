@@ -8,23 +8,38 @@ import platform.windows.GetFullPathNameW
 import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryExW
-import vrcp.VRCP_DISPLAY_OPENVR
-import vrcp.VRCP_DISPLAY_WINDOW
+import vrcp.VRCP_SCALAR_STRING
 import vrcp.vrcp_config
 import vrcp.vrcp_instance_row
+import vrcp.vrcp_surface_desc
 
 @Volatile
 private var actionSink: ((String, String) -> Unit)? = null
+@Volatile
+private var surfaceEventSink: ((String, String, String, String, Float, Float, Int) -> Unit)? = null
 
-/** 原生窗口动作回调（窗口线程同步触发）；只做入队，不做阻塞操作。 */
+/** 原生渲染线程动作回调；只做入队，不做阻塞操作。 */
 private val nativeActionCallback: CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, CPointer<ByteVar>?) -> Unit>> =
     staticCFunction { _, action, arg ->
         actionSink?.invoke(action?.toKString().orEmpty(), arg?.toKString().orEmpty())
     }
 
-/**
- * `vrcp_engine.dll` 的动态加载与 C ABI 封装（只经 `vrcp_engine.h` 接触原生层）。
- */
+/** surface 交互事件回调（action / touch / pointer / input）；只做入队。 */
+private val nativeSurfaceEventCallback:
+    CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?, Float, Float, Int) -> Unit>> =
+    staticCFunction { _, key, type, action, arg, x, y, state ->
+        surfaceEventSink?.invoke(
+            key?.toKString().orEmpty(),
+            type?.toKString().orEmpty(),
+            action?.toKString().orEmpty(),
+            arg?.toKString().orEmpty(),
+            x,
+            y,
+            state,
+        )
+    }
+
+/** `vrcp_engine.dll` 的动态加载与 C ABI 封装（只经 `vrcp_engine.h` 接触原生层）。 */
 @OptIn(ExperimentalForeignApi::class)
 internal class EngineApi private constructor(private val module: HMODULE) {
 
@@ -38,6 +53,21 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         val secondaryAction: String = "request-invite",
         val secondaryLabel: String = "求邀",
         val secondaryArg: String = "",
+    )
+
+    data class SurfaceRow(
+        val key: String = "",
+        val title: String = "",
+        val meta: String = "",
+        val value: String = "",
+        val state: String = "",
+        val action: String = "",
+        val arg: String = "",
+    )
+
+    data class SurfaceViewModel(
+        val scalars: Map<String, String>,
+        val rows: List<SurfaceRow>,
     )
 
     private val startFn: CPointer<CFunction<(CPointer<vrcp_config>?) -> Int>>? =
@@ -68,8 +98,38 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         CPointer<CFunction<(CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, CPointer<ByteVar>?) -> Unit>>?, COpaquePointer?) -> Int>>? =
         GetProcAddress(module, "vrcp_ui_set_action_callback")?.reinterpret()
 
-    fun start(settings: VrcPanelSettings, dataDir: String, uiDir: String): Int =
-        withConfig(settings, dataDir, uiDir) { config ->
+    private val setSurfaceEventCallbackFn:
+        CPointer<CFunction<(CPointer<CFunction<(COpaquePointer?, CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?, Float, Float, Int) -> Unit>>?, COpaquePointer?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_set_event_callback")?.reinterpret()
+    private val surfaceCreateFn: CPointer<CFunction<(CPointer<vrcp_surface_desc>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_create")?.reinterpret()
+    private val surfaceDestroyFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_destroy")?.reinterpret()
+    private val surfaceSetDocumentFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_set_document")?.reinterpret()
+    private val surfaceViewModelBeginFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_view_model_begin")?.reinterpret()
+    private val surfaceViewModelScalarFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?, Int, CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_view_model_scalar")?.reinterpret()
+    private val surfaceViewModelRowBeginFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_view_model_row_begin")?.reinterpret()
+    private val surfaceViewModelRowFieldFn: CPointer<CFunction<(CPointer<ByteVar>?, CPointer<ByteVar>?, CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_view_model_row_field")?.reinterpret()
+    private val surfaceViewModelEndFn: CPointer<CFunction<(CPointer<ByteVar>?) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_view_model_end")?.reinterpret()
+    private val surfaceResizeFn: CPointer<CFunction<(CPointer<ByteVar>?, Int, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_resize")?.reinterpret()
+    private val surfaceSetTransformFn: CPointer<CFunction<(CPointer<ByteVar>?, Double, Double, Double, Double, Double) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_set_transform")?.reinterpret()
+    private val surfaceSetVisibleFn: CPointer<CFunction<(CPointer<ByteVar>?, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_set_visible")?.reinterpret()
+    private val surfaceSetInputFn: CPointer<CFunction<(CPointer<ByteVar>?, Int, Int, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_set_input")?.reinterpret()
+    private val surfaceSimulateTouchFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_surface_simulate_touch")?.reinterpret()
+
+    fun start(settings: VrcPanelSettings, dataDir: String, uiDir: String, openvrDll: String): Int =
+        withConfig(settings, dataDir, uiDir, openvrDll) { config ->
             startFn?.invoke(config) ?: -1
         }
 
@@ -81,6 +141,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
 
     fun bindActions() {
         setActionCallbackFn?.invoke(nativeActionCallback, null)
+        setSurfaceEventCallbackFn?.invoke(nativeSurfaceEventCallback, null)
     }
 
     fun setAccount(text: String) = memScoped { setAccountFn?.invoke(text.cstr.ptr) }
@@ -117,8 +178,98 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         setInstancesFn?.invoke(array, rows.size)
     }
 
+    fun createSurface(
+        key: String,
+        title: String,
+        width: Int,
+        height: Int,
+        rml: String,
+        rcss: String,
+        visible: Boolean,
+        interactive: Boolean,
+        clickThrough: Boolean,
+        inputMode: Int,
+        offsetX: Double,
+        offsetY: Double,
+        distance: Double,
+        scale: Double,
+        opacity: Double,
+    ): Int = memScoped {
+        val desc = alloc<vrcp_surface_desc>()
+        writeText(desc.key, 128, key)
+        writeText(desc.title, 192, title)
+        desc.width = width
+        desc.height = height
+        desc.visible = if (visible) 1 else 0
+        desc.interactive = if (interactive) 1 else 0
+        desc.click_through = if (clickThrough) 1 else 0
+        desc.input_mode = inputMode
+        desc.offset_x = offsetX
+        desc.offset_y = offsetY
+        desc.distance = distance
+        desc.scale = scale
+        desc.opacity = opacity
+        val code = surfaceCreateFn?.invoke(desc.ptr) ?: -1
+        if (code == 0) {
+            setSurfaceDocument(key, rml, rcss)
+        }
+        code
+    }
+
+    fun destroySurface(key: String): Int = memScoped { surfaceDestroyFn?.invoke(key.cstr.ptr) ?: -1 }
+
+    fun setSurfaceDocument(key: String, rml: String, rcss: String) = memScoped {
+        surfaceSetDocumentFn?.invoke(key.cstr.ptr, rml.cstr.ptr, rcss.cstr.ptr)
+    }
+
+    fun setSurfaceViewModel(key: String, viewModel: SurfaceViewModel): Boolean = memScoped {
+        val begin = surfaceViewModelBeginFn?.invoke(key.cstr.ptr) ?: return@memScoped false
+        if (begin != 0) return@memScoped false
+        for ((name, value) in viewModel.scalars) {
+            surfaceViewModelScalarFn?.invoke(key.cstr.ptr, name.cstr.ptr, VRCP_SCALAR_STRING, value.cstr.ptr)
+        }
+        for (row in viewModel.rows) {
+            surfaceViewModelRowBeginFn?.invoke(key.cstr.ptr, "rows".cstr.ptr)
+            setRowField(key, "key", row.key)
+            setRowField(key, "title", row.title)
+            setRowField(key, "meta", row.meta)
+            setRowField(key, "value", row.value)
+            setRowField(key, "state", row.state)
+            setRowField(key, "action", row.action)
+            setRowField(key, "arg", row.arg)
+        }
+        val end = surfaceViewModelEndFn?.invoke(key.cstr.ptr) ?: -1
+        end == 0
+    }
+
+    private fun setRowField(key: String, field: String, value: String) = memScoped {
+        surfaceViewModelRowFieldFn?.invoke(key.cstr.ptr, field.cstr.ptr, value.cstr.ptr)
+    }
+
+    fun resizeSurface(key: String, width: Int, height: Int) = memScoped {
+        surfaceResizeFn?.invoke(key.cstr.ptr, width, height)
+    }
+
+    fun setSurfaceTransform(key: String, offsetX: Double, offsetY: Double, distance: Double, scale: Double, opacity: Double) =
+        memScoped {
+            surfaceSetTransformFn?.invoke(key.cstr.ptr, offsetX, offsetY, distance, scale, opacity)
+        }
+
+    fun setSurfaceVisible(key: String, visible: Boolean) = memScoped {
+        surfaceSetVisibleFn?.invoke(key.cstr.ptr, if (visible) 1 else 0)
+    }
+
+    fun setSurfaceInput(key: String, inputMode: Int, interactive: Boolean, clickThrough: Boolean) = memScoped {
+        surfaceSetInputFn?.invoke(key.cstr.ptr, inputMode, if (interactive) 1 else 0, if (clickThrough) 1 else 0)
+    }
+
+    fun simulateSurfaceTouch(key: String, x: Float, y: Float, state: Int) = memScoped {
+        surfaceSimulateTouchFn?.invoke(key.cstr.ptr, x, y, state)
+    }
+
     fun close() {
         actionSink = null
+        surfaceEventSink = null
         FreeLibrary(module)
     }
 
@@ -126,23 +277,15 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         settings: VrcPanelSettings,
         dataDir: String,
         uiDir: String,
+        openvrDll: String,
         block: (kotlinx.cinterop.CPointer<vrcp_config>) -> T,
     ): T = memScoped {
         val config = alloc<vrcp_config>()
         writeText(config.data_dir, 520, dataDir)
-        writeText(config.openvr_dll, 520, "")
+        writeText(config.openvr_dll, 520, openvrDll)
         writeText(config.ui_dir, 520, uiDir)
         writeText(config.font_path, 520, settings.fontPath)
-        writeText(config.osc_host, 128, settings.oscHost)
-        config.osc_port = settings.oscPort
         config.overlay_enabled = if (settings.overlayEnabled) 1 else 0
-        config.display_mode = if (settings.displayMode.equals("openvr", ignoreCase = true)) {
-            VRCP_DISPLAY_OPENVR
-        } else {
-            VRCP_DISPLAY_WINDOW
-        }
-        config.window_width = settings.windowWidth
-        config.window_height = settings.windowHeight
         config.wheel_enabled = if (settings.wheelEnabled) 1 else 0
         config.overlay_offset_x = settings.overlayOffsetX
         config.overlay_offset_y = settings.overlayOffsetY
@@ -172,7 +315,11 @@ internal class EngineApi private constructor(private val module: HMODULE) {
             ) ?: return@memScoped null
             val api = EngineApi(module)
             if (api.startFn == null || api.stopFn == null || api.isRunningFn == null ||
-                api.lastErrorFn == null || api.setInstancesFn == null || api.setActionCallbackFn == null
+                api.lastErrorFn == null || api.setInstancesFn == null || api.setActionCallbackFn == null ||
+                api.setSurfaceEventCallbackFn == null || api.surfaceCreateFn == null || api.surfaceDestroyFn == null ||
+                api.surfaceViewModelBeginFn == null || api.surfaceViewModelScalarFn == null ||
+                api.surfaceViewModelRowBeginFn == null || api.surfaceViewModelRowFieldFn == null ||
+                api.surfaceViewModelEndFn == null
             ) {
                 FreeLibrary(module)
                 return@memScoped null
@@ -182,6 +329,10 @@ internal class EngineApi private constructor(private val module: HMODULE) {
 
         fun setActionSink(sink: ((String, String) -> Unit)?) {
             actionSink = sink
+        }
+
+        fun setSurfaceEventSink(sink: ((String, String, String, String, Float, Float, Int) -> Unit)?) {
+            surfaceEventSink = sink
         }
 
         private fun absolutePath(path: String): String {

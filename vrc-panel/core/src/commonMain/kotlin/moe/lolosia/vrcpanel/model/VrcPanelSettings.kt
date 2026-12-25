@@ -5,10 +5,8 @@ import kotlinx.serialization.Serializable
 /**
  * 持久化在 `config/plugins/vrc-panel.yaml` 的全部设置。
  *
+ * @property runtimeMode 运行模式：`vr` 使用真实 SteamVR 的 openvr_api.dll；`desktop` 使用 ovr-mock-plugin 的 mock 运行时
  * @property overlayEnabled OpenVR 模式下是否显示 HMD 跟随悬浮窗（Dashboard 入口始终创建且可交互）
- * @property displayMode 呈现模式：`window` 桌面预览窗口（临时替代 OpenVR），`openvr` SteamVR 悬浮窗（后续）
- * @property windowWidth 桌面预览窗口逻辑宽度（dp）
- * @property windowHeight 桌面预览窗口逻辑高度（dp）
  * @property fontPath 自定义字体文件路径；留空自动查找系统 CJK 字体
  * @property oscHost VRChat OSC 目标地址（VRChat 默认监听 9000）
  * @property oscPort VRChat OSC 输入端口
@@ -22,14 +20,13 @@ import kotlinx.serialization.Serializable
  * @property overlayScale 悬浮窗缩放倍率（1.0 = 基准尺寸）
  * @property overlayOpacity 悬浮窗整体不透明度（0.1 ~ 1.0）
  * @property wheelEnabled OpenVR 模式下启用左 X 径向轮盘（需先在 SteamVR 中把 VRChat 的左 X 静音解绑）
+ * @property oscRoutes OSC 转发路由表
  */
 @Serializable
 data class VrcPanelSettings(
+    val runtimeMode: String = "vr",
     val overlayEnabled: Boolean = true,
     val wheelEnabled: Boolean = true,
-    val displayMode: String = "window",
-    val windowWidth: Int = 1120,
-    val windowHeight: Int = 760,
     val fontPath: String = "",
     val oscHost: String = "127.0.0.1",
     val oscPort: Int = 9000,
@@ -42,4 +39,5 @@ data class VrcPanelSettings(
     val overlayDistance: Double = 1.35,
     val overlayScale: Double = 1.0,
     val overlayOpacity: Double = 0.85,
+    val oscRoutes: List<VrcPanelOscRoute> = emptyList(),
 )

@@ -5,41 +5,78 @@
 </head>
 <body data-model="wheel">
 	<div class="wheel">
-		<div class="ring"></div>
+		<div class="root-wheel" id="root-wheel">
+			<div class="ring"></div>
+			<div class="sector pos-0">
+				<div class="glow" data-if="rootActive0"></div>
+				<div class="sector-label">{{ rootLabel0 }}</div>
+			</div>
+			<div class="sector pos-1">
+				<div class="glow" data-if="rootActive1"></div>
+				<div class="sector-label">{{ rootLabel1 }}</div>
+			</div>
+			<div class="sector pos-2">
+				<div class="glow" data-if="rootActive2"></div>
+				<div class="sector-label">{{ rootLabel2 }}</div>
+			</div>
+			<div class="sector pos-3">
+				<div class="glow" data-if="rootActive3"></div>
+				<div class="sector-label">{{ rootLabel3 }}</div>
+			</div>
+			<div class="sector pos-4">
+				<div class="glow" data-if="rootActive4"></div>
+				<div class="sector-label">{{ rootLabel4 }}</div>
+			</div>
+			<div class="sector pos-5">
+				<div class="glow" data-if="rootActive5"></div>
+				<div class="sector-label">{{ rootLabel5 }}</div>
+			</div>
+			<div class="sector pos-6">
+				<div class="glow" data-if="rootActive6"></div>
+				<div class="sector-label">{{ rootLabel6 }}</div>
+			</div>
+			<div class="sector pos-7">
+				<div class="glow" data-if="rootActive7"></div>
+				<div class="sector-label">{{ rootLabel7 }}</div>
+			</div>
+		</div>
+		<div class="sub-wheel" id="sub-wheel">
+			<div class="sub-ring"></div>
+			<div class="sub-sector sub-pos-0">
+				<div class="glow sub-glow" data-if="subActive0"></div>
+				<div class="sub-sector-label">{{ subLabel0 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-1">
+				<div class="glow sub-glow" data-if="subActive1"></div>
+				<div class="sub-sector-label">{{ subLabel1 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-2">
+				<div class="glow sub-glow" data-if="subActive2"></div>
+				<div class="sub-sector-label">{{ subLabel2 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-3">
+				<div class="glow sub-glow" data-if="subActive3"></div>
+				<div class="sub-sector-label">{{ subLabel3 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-4">
+				<div class="glow sub-glow" data-if="subActive4"></div>
+				<div class="sub-sector-label">{{ subLabel4 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-5">
+				<div class="glow sub-glow" data-if="subActive5"></div>
+				<div class="sub-sector-label">{{ subLabel5 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-6">
+				<div class="glow sub-glow" data-if="subActive6"></div>
+				<div class="sub-sector-label">{{ subLabel6 }}</div>
+			</div>
+			<div class="sub-sector sub-pos-7">
+				<div class="glow sub-glow" data-if="subActive7"></div>
+				<div class="sub-sector-label">{{ subLabel7 }}</div>
+			</div>
+		</div>
 		<div class="center">
 			<div class="center-label">{{ centerLabel }}</div>
-		</div>
-		<div class="sector pos-0">
-			<div class="glow" data-if="active0"></div>
-			<div class="sector-label">{{ label0 }}</div>
-		</div>
-		<div class="sector pos-1">
-			<div class="glow" data-if="active1"></div>
-			<div class="sector-label">{{ label1 }}</div>
-		</div>
-		<div class="sector pos-2">
-			<div class="glow" data-if="active2"></div>
-			<div class="sector-label">{{ label2 }}</div>
-		</div>
-		<div class="sector pos-3">
-			<div class="glow" data-if="active3"></div>
-			<div class="sector-label">{{ label3 }}</div>
-		</div>
-		<div class="sector pos-4">
-			<div class="glow" data-if="active4"></div>
-			<div class="sector-label">{{ label4 }}</div>
-		</div>
-		<div class="sector pos-5">
-			<div class="glow" data-if="active5"></div>
-			<div class="sector-label">{{ label5 }}</div>
-		</div>
-		<div class="sector pos-6">
-			<div class="glow" data-if="active6"></div>
-			<div class="sector-label">{{ label6 }}</div>
-		</div>
-		<div class="sector pos-7">
-			<div class="glow" data-if="active7"></div>
-			<div class="sector-label">{{ label7 }}</div>
 		</div>
 		<div class="cursor" id="cursor"></div>
 	</div>

@@ -6,6 +6,8 @@
 #include <RmlUi/Core.h>
 
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <utility>
 
 namespace vrcp {
@@ -66,28 +68,31 @@ std::wstring ModuleDirectory() {
 
 namespace {
 
-struct WheelSectorDef {
-    const char* label;
-    const char* action;
-    const char* arg;
+// 子项（群组展开后的二级轮盘）；按偶数槽位均匀分布（2 项占 0/4，4 项占 0/2/4/6，8 项占满）。
+constexpr WheelItemDef kPresetChildren[] = {
+    {"预设 1", "apply-preset-index", "0", nullptr, 0},
+    {"预设 2", "apply-preset-index", "1", nullptr, 0},
+    {"预设 3", "apply-preset-index", "2", nullptr, 0},
+    {"保存穿着", "save-preset", "", nullptr, 0},
 };
 
-constexpr float kWheelCenterPx = 256.0f;
-// 光标最大半径停在扇区按钮内侧，避免挡住按钮文字
-constexpr float kWheelCursorMaxRadiusPx = 120.0f;
-// 光标元素内容 22px + 两侧 3px 边框 = 外径 28px，居中偏移 14px
-constexpr float kWheelCursorHalfPx = 14.0f;
+constexpr WheelItemDef kOutfitChildren[] = {
+    {"换装页", "show-outfits", "", nullptr, 0},
+    {"好友页", "show-friends", "", nullptr, 0},
+    {"保存穿着", "save-preset", "", nullptr, 0},
+    {"刷新好友", "refresh", "", nullptr, 0},
+};
 
-// 扇区 0=右，逆时针每 45° 一个；右=静音，其余按常用换装/好友操作填充
-const WheelSectorDef kWheelSectors[kWheelSectorCount] = {
-    {"静音", "toggle-mute", ""},
-    {"预设 1", "apply-preset-index", "0"},
-    {"保存穿着", "save-preset", ""},
-    {"预设 2", "apply-preset-index", "1"},
-    {"刷新好友", "refresh", ""},
-    {"预设 3", "apply-preset-index", "2"},
-    {"换装页", "show-outfits", ""},
-    {"好友页", "show-friends", ""},
+// 扇区 0=右，逆时针每 45° 一个。
+constexpr WheelItemDef kWheelRootItems[kWheelSectorCount] = {
+    {"静音", "toggle-mute", "", nullptr, 0},
+    {"预设", "group", "", kPresetChildren, static_cast<int>(std::size(kPresetChildren))},
+    {"刷新", "refresh", "", nullptr, 0},
+    {"换装", "group", "", kOutfitChildren, static_cast<int>(std::size(kOutfitChildren))},
+    {"好友页", "show-friends", "", nullptr, 0},
+    {"保存穿着", "save-preset", "", nullptr, 0},
+    {"预设 1", "apply-preset-index", "0", nullptr, 0},
+    {"预设 2", "apply-preset-index", "1", nullptr, 0},
 };
 
 std::string InlineStyles(const std::string& rml, const std::string& rcss) {
@@ -145,16 +150,36 @@ std::wstring ResolveUiDir(const vrcp_config& config) {
 
 }  // namespace
 
-const char* WheelSectorLabel(int sector) {
-    return sector >= 0 && sector < kWheelSectorCount ? kWheelSectors[sector].label : "";
+const WheelItemDef* WheelRootItems() {
+    return kWheelRootItems;
 }
 
-const char* WheelSectorAction(int sector) {
-    return sector >= 0 && sector < kWheelSectorCount ? kWheelSectors[sector].action : nullptr;
+int WheelRootCount() {
+    return kWheelSectorCount;
 }
 
-const char* WheelSectorArg(int sector) {
-    return sector >= 0 && sector < kWheelSectorCount ? kWheelSectors[sector].arg : "";
+int WheelChildSlot(int root_slot, int child_index) {
+    if (root_slot < 0 || root_slot >= kWheelSectorCount) return -1;
+    const WheelItemDef& root = kWheelRootItems[root_slot];
+    if (root.children == nullptr || root.child_count <= 0 || child_index < 0 || child_index >= root.child_count) return -1;
+    if (root.child_count >= kWheelSectorCount) return child_index;
+    return static_cast<int>(std::lround(child_index * static_cast<double>(kWheelSectorCount) / root.child_count)) % kWheelSectorCount;
+}
+
+const WheelItemDef* WheelChildItem(int root_slot, int slot) {
+    if (root_slot < 0 || root_slot >= kWheelSectorCount || slot < 0 || slot >= kWheelSectorCount) return nullptr;
+    const WheelItemDef& root = kWheelRootItems[root_slot];
+    if (root.children == nullptr || root.child_count <= 0) return nullptr;
+    for (int index = 0; index < root.child_count; ++index) {
+        if (WheelChildSlot(root_slot, index) == slot) return &root.children[index];
+    }
+    return nullptr;
+}
+
+int WheelChildSlotCount(int root_slot) {
+    if (root_slot < 0 || root_slot >= kWheelSectorCount) return 0;
+    const WheelItemDef& root = kWheelRootItems[root_slot];
+    return root.children != nullptr ? root.child_count : 0;
 }
 
 void DispatchPanelAction(const std::string& action, const std::string& arg) {
@@ -375,25 +400,41 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         return false;
     }
     for (int i = 0; i < kWheelSectorCount; ++i) {
-        wheel_.label[i] = WheelSectorLabel(i);
+        wheel_.root_label[i] = kWheelRootItems[i].label;
     }
     const bool bound =
-        constructor.Bind("active0", &wheel_.active[0]) &&
-        constructor.Bind("active1", &wheel_.active[1]) &&
-        constructor.Bind("active2", &wheel_.active[2]) &&
-        constructor.Bind("active3", &wheel_.active[3]) &&
-        constructor.Bind("active4", &wheel_.active[4]) &&
-        constructor.Bind("active5", &wheel_.active[5]) &&
-        constructor.Bind("active6", &wheel_.active[6]) &&
-        constructor.Bind("active7", &wheel_.active[7]) &&
-        constructor.Bind("label0", &wheel_.label[0]) &&
-        constructor.Bind("label1", &wheel_.label[1]) &&
-        constructor.Bind("label2", &wheel_.label[2]) &&
-        constructor.Bind("label3", &wheel_.label[3]) &&
-        constructor.Bind("label4", &wheel_.label[4]) &&
-        constructor.Bind("label5", &wheel_.label[5]) &&
-        constructor.Bind("label6", &wheel_.label[6]) &&
-        constructor.Bind("label7", &wheel_.label[7]) &&
+        constructor.Bind("rootActive0", &wheel_.root_active[0]) &&
+        constructor.Bind("rootActive1", &wheel_.root_active[1]) &&
+        constructor.Bind("rootActive2", &wheel_.root_active[2]) &&
+        constructor.Bind("rootActive3", &wheel_.root_active[3]) &&
+        constructor.Bind("rootActive4", &wheel_.root_active[4]) &&
+        constructor.Bind("rootActive5", &wheel_.root_active[5]) &&
+        constructor.Bind("rootActive6", &wheel_.root_active[6]) &&
+        constructor.Bind("rootActive7", &wheel_.root_active[7]) &&
+        constructor.Bind("subActive0", &wheel_.sub_active[0]) &&
+        constructor.Bind("subActive1", &wheel_.sub_active[1]) &&
+        constructor.Bind("subActive2", &wheel_.sub_active[2]) &&
+        constructor.Bind("subActive3", &wheel_.sub_active[3]) &&
+        constructor.Bind("subActive4", &wheel_.sub_active[4]) &&
+        constructor.Bind("subActive5", &wheel_.sub_active[5]) &&
+        constructor.Bind("subActive6", &wheel_.sub_active[6]) &&
+        constructor.Bind("subActive7", &wheel_.sub_active[7]) &&
+        constructor.Bind("rootLabel0", &wheel_.root_label[0]) &&
+        constructor.Bind("rootLabel1", &wheel_.root_label[1]) &&
+        constructor.Bind("rootLabel2", &wheel_.root_label[2]) &&
+        constructor.Bind("rootLabel3", &wheel_.root_label[3]) &&
+        constructor.Bind("rootLabel4", &wheel_.root_label[4]) &&
+        constructor.Bind("rootLabel5", &wheel_.root_label[5]) &&
+        constructor.Bind("rootLabel6", &wheel_.root_label[6]) &&
+        constructor.Bind("rootLabel7", &wheel_.root_label[7]) &&
+        constructor.Bind("subLabel0", &wheel_.sub_label[0]) &&
+        constructor.Bind("subLabel1", &wheel_.sub_label[1]) &&
+        constructor.Bind("subLabel2", &wheel_.sub_label[2]) &&
+        constructor.Bind("subLabel3", &wheel_.sub_label[3]) &&
+        constructor.Bind("subLabel4", &wheel_.sub_label[4]) &&
+        constructor.Bind("subLabel5", &wheel_.sub_label[5]) &&
+        constructor.Bind("subLabel6", &wheel_.sub_label[6]) &&
+        constructor.Bind("subLabel7", &wheel_.sub_label[7]) &&
         constructor.Bind("centerLabel", &wheel_.center_label);
     if (!bound) {
         error = "绑定轮盘数据模型字段失败";
@@ -402,7 +443,10 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         return false;
     }
     wheel_handle_ = constructor.GetModelHandle();
-    wheel_sector_ = -1;
+    wheel_root_slot_ = -1;
+    wheel_sub_slot_ = -1;
+    wheel_sub_root_slot_ = -1;
+    wheel_sub_visible_ = false;
     wheel_cursor_x_ = -1000;
     wheel_cursor_y_ = -1000;
     wheel_document_ = wheel_context_->LoadDocumentFromMemory(document_text, "vrcpanel://wheel.rml");
@@ -415,23 +459,80 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
     }
     wheel_document_->Show();
     wheel_cursor_ = wheel_document_->GetElementById("cursor");
-    SetWheelCursor(0.0f, 0.0f);
+    wheel_root_ = wheel_document_->GetElementById("root-wheel");
+    wheel_sub_ = wheel_document_->GetElementById("sub-wheel");
+    if (wheel_sub_ != nullptr) wheel_sub_->SetProperty("display", "none");
+    SetWheelCursorPx(kWheelCenterPx - 14.0f, kWheelCenterPx - 14.0f);
     return true;
 }
 
-bool PanelSession::SetWheelSector(int sector) {
+bool PanelSession::SetWheelRootSector(int slot) {
     if (wheel_context_ == nullptr) return false;
-    if (sector < 0 || sector >= kWheelSectorCount) sector = -1;
-    if (sector == wheel_sector_) return false;
-    wheel_sector_ = sector;
+    if (slot < 0 || slot >= kWheelSectorCount) slot = -1;
+    if (slot == wheel_root_slot_) return false;
+    wheel_root_slot_ = slot;
     for (int i = 0; i < kWheelSectorCount; ++i) {
-        const bool active = i == sector;
-        if (wheel_.active[i] != active) {
-            wheel_.active[i] = active;
-            wheel_handle_.DirtyVariable(("active" + std::to_string(i)).c_str());
+        const bool active = i == slot;
+        if (wheel_.root_active[i] != active) {
+            wheel_.root_active[i] = active;
+            wheel_handle_.DirtyVariable(("rootActive" + std::to_string(i)).c_str());
         }
     }
-    const std::string center = sector >= 0 ? WheelSectorLabel(sector) : "";
+    if (!wheel_sub_visible_) {
+        const std::string center = slot >= 0 ? kWheelRootItems[slot].label : "";
+        if (wheel_.center_label != center) {
+            wheel_.center_label = center;
+            wheel_handle_.DirtyVariable("centerLabel");
+        }
+    }
+    return true;
+}
+
+bool PanelSession::SetWheelSubVisible(bool visible, int root_slot) {
+    if (wheel_context_ == nullptr) return false;
+    const bool changed = visible != wheel_sub_visible_ || (visible && root_slot != wheel_sub_root_slot_);
+    wheel_sub_visible_ = visible;
+    wheel_sub_root_slot_ = visible ? root_slot : -1;
+    if (wheel_sub_ != nullptr) {
+        wheel_sub_->SetProperty("display", visible ? "block" : "none");
+    }
+    if (wheel_root_ != nullptr) {
+        wheel_root_->SetProperty("opacity", visible ? "0.32" : "1.0");
+    }
+    if (visible) {
+        for (int slot = 0; slot < kWheelSectorCount; ++slot) {
+            const WheelItemDef* child = WheelChildItem(root_slot, slot);
+            const Rml::String label = child != nullptr ? child->label : "";
+            if (wheel_.sub_label[slot] != label) {
+                wheel_.sub_label[slot] = label;
+                wheel_handle_.DirtyVariable(("subLabel" + std::to_string(slot)).c_str());
+            }
+            if (wheel_.sub_active[slot]) {
+                wheel_.sub_active[slot] = false;
+                wheel_handle_.DirtyVariable(("subActive" + std::to_string(slot)).c_str());
+            }
+        }
+        wheel_sub_slot_ = -1;
+        wheel_.center_label = root_slot >= 0 ? kWheelRootItems[root_slot].label : "";
+        wheel_handle_.DirtyVariable("centerLabel");
+    }
+    return changed;
+}
+
+bool PanelSession::SetWheelSubSector(int slot) {
+    if (wheel_context_ == nullptr || !wheel_sub_visible_) return false;
+    if (slot < 0 || slot >= kWheelSectorCount || WheelChildItem(wheel_sub_root_slot_, slot) == nullptr) slot = -1;
+    if (slot == wheel_sub_slot_) return false;
+    wheel_sub_slot_ = slot;
+    for (int i = 0; i < kWheelSectorCount; ++i) {
+        const bool active = i == slot;
+        if (wheel_.sub_active[i] != active) {
+            wheel_.sub_active[i] = active;
+            wheel_handle_.DirtyVariable(("subActive" + std::to_string(i)).c_str());
+        }
+    }
+    const WheelItemDef* child = slot >= 0 ? WheelChildItem(wheel_sub_root_slot_, slot) : nullptr;
+    const std::string center = child != nullptr ? child->label : "";
     if (wheel_.center_label != center) {
         wheel_.center_label = center;
         wheel_handle_.DirtyVariable("centerLabel");
@@ -439,12 +540,10 @@ bool PanelSession::SetWheelSector(int sector) {
     return true;
 }
 
-bool PanelSession::SetWheelCursor(float nx, float ny) {
+bool PanelSession::SetWheelCursorPx(float px, float py) {
     if (wheel_context_ == nullptr) return false;
-    nx = std::clamp(nx, -1.0f, 1.0f);
-    ny = std::clamp(ny, -1.0f, 1.0f);
-    const int x = static_cast<int>(std::lround(kWheelCenterPx + nx * kWheelCursorMaxRadiusPx - kWheelCursorHalfPx));
-    const int y = static_cast<int>(std::lround(kWheelCenterPx - ny * kWheelCursorMaxRadiusPx - kWheelCursorHalfPx));
+    const int x = static_cast<int>(std::lround(px));
+    const int y = static_cast<int>(std::lround(py));
     if (x == wheel_cursor_x_ && y == wheel_cursor_y_) return false;
     wheel_cursor_x_ = x;
     wheel_cursor_y_ = y;
@@ -455,6 +554,18 @@ bool PanelSession::SetWheelCursor(float nx, float ny) {
     return true;
 }
 
+bool PanelSession::SetWheelSubCenterPx(float cx, float cy) {
+    if (wheel_context_ == nullptr || wheel_sub_ == nullptr) return false;
+    const int cxi = static_cast<int>(std::lround(std::clamp(cx, 120.0f, 392.0f)));
+    const int cyi = static_cast<int>(std::lround(std::clamp(cy, 120.0f, 392.0f)));
+    if (cxi == wheel_sub_center_x_ && cyi == wheel_sub_center_y_) return false;
+    wheel_sub_center_x_ = cxi;
+    wheel_sub_center_y_ = cyi;
+    wheel_sub_->SetProperty("left", std::to_string(cxi - 256) + "px");
+    wheel_sub_->SetProperty("top", std::to_string(cyi - 256) + "px");
+    return true;
+}
+
 void PanelSession::Shutdown() {
     if (wheel_context_ != nullptr) {
         Rml::RemoveContext(kWheelContextName);
@@ -462,6 +573,9 @@ void PanelSession::Shutdown() {
     }
     wheel_document_ = nullptr;
     wheel_cursor_ = nullptr;
+    wheel_root_ = nullptr;
+    wheel_sub_ = nullptr;
+    wheel_sub_visible_ = false;
     if (context_ != nullptr) {
         Rml::RemoveContext(kPanelContextName);
         context_ = nullptr;

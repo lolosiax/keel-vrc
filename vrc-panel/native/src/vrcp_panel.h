@@ -1,5 +1,5 @@
 // RmlUi 面板的公共部分：文件/路径工具、数据模型绑定与文档装载。
-// 桌面预览窗口（vrcp_ui.cpp）与 OpenVR 悬浮窗（vrcp_openvr.cpp）共用同一套页面与模型。
+// 主面板与轮盘共用同一套 RmlUi 实例与字体。
 #pragma once
 
 #include "vrcp_internal.h"
@@ -24,6 +24,7 @@ constexpr const char* kWheelContextName = "wheel";
 constexpr const char* kWheelModelName = "wheel";
 constexpr int kWheelSize = 512;
 constexpr int kWheelSectorCount = 8;
+constexpr float kWheelCenterPx = 256.0f;
 
 struct PanelRow {
     Rml::String key;
@@ -52,24 +53,37 @@ struct PanelModel {
     std::vector<PanelRow> instances;
 };
 
-// RmlUi 侧的面板状态；只在渲染线程（窗口线程 / 悬浮窗线程）访问。
+// RmlUi 侧的面板状态；只在渲染线程访问。
 struct PanelRuntime {
     PanelModel model;
     Rml::DataModelHandle handle;
     uint64_t applied_revision = 0;
 };
 
-// 径向轮盘数据模型；扇区编号 0=右，逆时针每 45° 一个（1=右上、2=上 …… 7=右下）。
-struct WheelState {
-    bool active[kWheelSectorCount] = {};
-    Rml::String label[kWheelSectorCount];
-    Rml::String center_label;
+// 轮盘项：label/action/arg 与可选子项列表（根层 8 项、子层 2~8 项）。
+struct WheelItemDef {
+    const char* label;
+    const char* action;
+    const char* arg;
+    const WheelItemDef* children;
+    int child_count;
 };
 
-// 扇区文案、动作名与动作参数（唯一维护点，RML 只绑定字段）。
-const char* WheelSectorLabel(int sector);
-const char* WheelSectorAction(int sector);
-const char* WheelSectorArg(int sector);
+// 根层 8 个扇区（0=右，逆时针每 45° 一个）；子项按偶数槽位均匀分布。
+const WheelItemDef* WheelRootItems();
+int WheelRootCount();
+int WheelChildSlot(int root_slot, int child_index);
+const WheelItemDef* WheelChildItem(int root_slot, int slot);
+int WheelChildSlotCount(int root_slot);
+
+// 径向轮盘数据模型：根层与粘滞子轮盘共用 8 个扇区槽位。
+struct WheelState {
+    bool root_active[kWheelSectorCount] = {};
+    bool sub_active[kWheelSectorCount] = {};
+    Rml::String root_label[kWheelSectorCount];
+    Rml::String sub_label[kWheelSectorCount];
+    Rml::String center_label;
+};
 
 std::wstring Utf8ToWide(const std::string& text);
 std::string WideToUtf8(const std::wstring& text);
@@ -77,37 +91,34 @@ bool ReadFileUtf8(const std::wstring& path, std::string& out);
 bool FileExists(const std::wstring& path);
 std::wstring ModuleDirectory();
 
-// 读取 native/ui 下的 panel.rml / panel.rcss，并把样式内联成单文档文本。
 bool LoadPanelDocument(const vrcp_config& config, std::string& document_text, std::string& error);
-
-// 读取 native/ui 下的 wheel.rml / wheel.rcss（径向轮盘页面）。
 bool LoadWheelDocument(const vrcp_config& config, std::string& document_text, std::string& error);
 
 // 触发插件动作回调（面板点击与轮盘选择共用）。
 void DispatchPanelAction(const std::string& action, const std::string& arg);
 
 // 把插件推送的最新 UiModel 同步到 PanelRuntime；模型有变化时返回 true。
-// mark_dirty=false 时不调用 DirtyVariable（用于文档加载前填充初始值）。
 bool ApplyPendingModel(PanelRuntime& runtime, bool mark_dirty);
 
-// 一个已初始化的 RmlUi 面板：负责 Rml::Initialise、字体、上下文、数据模型与文档装载。
-// 渲染循环与系统/渲染接口由调用方提供；Shutdown 只能调用一次（内部幂等）。
 class PanelSession {
 public:
     bool Boot(const vrcp_config& config, int width, int height,
               Rml::RenderInterface* render_interface, Rml::SystemInterface* system_interface,
               const std::string& document_text, std::string& error);
-    // 同步模型；有变化时返回 true。
     bool Sync();
     void Shutdown();
     Rml::Context* context() const { return context_; }
 
-    // 初始化径向轮盘文档（独立上下文 wheel，复用同一个 RmlUi 实例与字体）。
     bool BootWheel(const std::string& document_text, int size, std::string& error);
-    // 设置高亮扇区；sector=-1 表示中心死区（无高亮）。模型有变化时返回 true。
-    bool SetWheelSector(int sector);
-    // 设置轮盘光标位置（nx/ny ∈ [-1,1]，半径归一化，y 向上为正）。位置有变化时返回 true。
-    bool SetWheelCursor(float nx, float ny);
+    // 根层高亮；slot=-1 表示中心死区。
+    bool SetWheelRootSector(int slot);
+    // 进入/退出粘滞子轮盘；root_slot 为根层群组扇区。
+    bool SetWheelSubVisible(bool visible, int root_slot);
+    // 子轮盘高亮；slot=-1 表示未选中。
+    bool SetWheelSubSector(int slot);
+    // 光标像素位置与子轮盘圆心像素位置（均相对 512x512 纹理）。
+    bool SetWheelCursorPx(float px, float py);
+    bool SetWheelSubCenterPx(float cx, float cy);
     Rml::Context* wheel_context() const { return wheel_context_; }
 
 private:
@@ -119,11 +130,18 @@ private:
     Rml::Context* wheel_context_ = nullptr;
     Rml::ElementDocument* wheel_document_ = nullptr;
     Rml::Element* wheel_cursor_ = nullptr;
+    Rml::Element* wheel_root_ = nullptr;
+    Rml::Element* wheel_sub_ = nullptr;
     Rml::DataModelHandle wheel_handle_;
     WheelState wheel_;
-    int wheel_sector_ = -1;
+    int wheel_root_slot_ = -1;
+    int wheel_sub_slot_ = -1;
+    int wheel_sub_root_slot_ = -1;
+    bool wheel_sub_visible_ = false;
     int wheel_cursor_x_ = -1000;
     int wheel_cursor_y_ = -1000;
+    int wheel_sub_center_x_ = 256;
+    int wheel_sub_center_y_ = 256;
 };
 
 }  // namespace vrcp

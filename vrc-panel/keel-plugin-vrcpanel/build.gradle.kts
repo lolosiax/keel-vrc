@@ -40,6 +40,15 @@ keel {
         // keelRun 也带上 console 与通用 WebView 壳插件，便于开发时查看
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+        // 开发调试：同进程加载 ovr-mock-plugin 与 vrc-translate（仅 runPlugin，不进入单 exe）
+        runPluginFile(
+            rootProject.file("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
+                .absolutePath,
+        )
+        runPluginFile(
+            rootProject.file("vrc-translate/keel-plugin-vrc-translate/build/keel/keel-plugin-vrc-translate-0.1.0.keel")
+                .absolutePath,
+        )
     }
 }
 
@@ -106,4 +115,10 @@ tasks.matching {
     it.name == "keelPackage" || it.name == "keelPackageRelease" || it.name == "keelPrepareRun"
 }.configureEach {
     dependsOn(copyNative, copyNativeUi, copyUi)
+}
+
+// 开发启动时随同加载 mock 模拟器与 vrc-translate，先打包其 .keel
+tasks.matching { it.name == "keelPrepareRun" }.configureEach {
+    dependsOn(":ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage")
+    dependsOn(":vrc-translate:keel-plugin-vrc-translate:keelPackage")
 }

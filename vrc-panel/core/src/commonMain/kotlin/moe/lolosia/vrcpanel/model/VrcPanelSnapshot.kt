@@ -12,7 +12,7 @@ data class VrcPanelSnapshot(
     val friendsOnline: Int = 0,
     val note: String = "",
     val lastError: String = "",
-    val displayMode: String = "window",
+    val runtimeMode: String = "vr",
     val loggedIn: Boolean = false,
     val accountId: String = "",
     val accountName: String = "",

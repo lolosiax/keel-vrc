@@ -26,7 +26,7 @@ class MockVrcPanelPort : VrcPanelPort {
         loggedIn = loggedIn,
         accountName = if (loggedIn) "演示账号" else "",
         note = "Mock 模式：未连接 keel 宿主。",
-        displayMode = settings.displayMode,
+        runtimeMode = settings.runtimeMode,
     )
 
     override suspend fun settings(): VrcPanelSettings = settings

@@ -12,6 +12,23 @@ body {
 	height: 512px;
 }
 
+.root-wheel {
+	position: absolute;
+	left: 0px;
+	top: 0px;
+	width: 512px;
+	height: 512px;
+}
+
+.sub-wheel {
+	position: absolute;
+	left: 0px;
+	top: 0px;
+	width: 512px;
+	height: 512px;
+	display: none;
+}
+
 .ring {
 	position: absolute;
 	left: 58px;
@@ -22,6 +39,18 @@ body {
 	border-width: 3px;
 	border-color: rgba(96, 196, 214, 102);
 	background-color: rgba(9, 20, 28, 158);
+}
+
+.sub-ring {
+	position: absolute;
+	left: 126px;
+	top: 126px;
+	width: 260px;
+	height: 260px;
+	border-radius: 130px;
+	border-width: 3px;
+	border-color: rgba(100, 255, 240, 190);
+	background-color: rgba(9, 20, 28, 200);
 }
 
 .center {
@@ -129,4 +158,75 @@ body {
 .pos-7 {
 	left: 299px;
 	top: 346px;
+}
+
+.sub-sector {
+	position: absolute;
+	width: 112px;
+	height: 42px;
+	border-radius: 21px;
+	border-width: 2px;
+	border-color: rgba(100, 255, 240, 150);
+	background-color: rgba(14, 32, 44, 235);
+}
+
+.sub-glow {
+	width: 108px;
+	height: 38px;
+	border-radius: 19px;
+	background-color: #23968f;
+	border-width: 2px;
+	border-color: #8afff2;
+}
+
+.sub-sector-label {
+	position: absolute;
+	left: 0px;
+	top: 0px;
+	width: 108px;
+	height: 38px;
+	line-height: 38px;
+	text-align: center;
+	font-size: 18px;
+	color: #eaf9ff;
+}
+
+.sub-pos-0 {
+	left: 324px;
+	top: 235px;
+}
+
+.sub-pos-1 {
+	left: 283px;
+	top: 157px;
+}
+
+.sub-pos-2 {
+	left: 200px;
+	top: 126px;
+}
+
+.sub-pos-3 {
+	left: 117px;
+	top: 157px;
+}
+
+.sub-pos-4 {
+	left: 76px;
+	top: 235px;
+}
+
+.sub-pos-5 {
+	left: 117px;
+	top: 313px;
+}
+
+.sub-pos-6 {
+	left: 200px;
+	top: 344px;
+}
+
+.sub-pos-7 {
+	left: 283px;
+	top: 313px;
 }

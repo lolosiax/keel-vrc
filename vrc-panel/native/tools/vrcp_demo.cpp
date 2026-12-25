@@ -78,12 +78,12 @@ int main(int argc, char** argv) {
     const int auto_close_ms = std::atoi(ArgValue(argc, argv, "--auto-close", "0").c_str());
 
     vrcp_config config = {};
-    std::snprintf(config.data_dir, sizeof(config.data_dir), "%s", "F:/Develop/Kotlin/vrc-panel/native/build/demo-data");
+    const std::string openvr_dll = ArgValue(argc, argv, "--openvr-dll", "");
+    std::snprintf(config.data_dir, sizeof(config.data_dir), "%s", "F:/Develop/Kotlin/keel-vrc/vrc-panel/native/build/demo-data");
+    std::snprintf(config.openvr_dll, sizeof(config.openvr_dll), "%s", openvr_dll.c_str());
     std::snprintf(config.ui_dir, sizeof(config.ui_dir), "%s", ui_dir.c_str());
-    config.display_mode = VRCP_DISPLAY_WINDOW;
-    config.window_width = 1120;
-    config.window_height = 760;
     config.overlay_enabled = 1;
+    config.wheel_enabled = 1;
 
     vrcp_ui_set_action_callback(&OnAction, nullptr);
     PushSample(0);

@@ -9,6 +9,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
+import moe.lolosia.vrcpanel.model.VrcPanelOscRoute
 import platform.posix.*
 
 /**
@@ -24,6 +25,7 @@ internal class OscService(
     private val host: String,
     private val port: Int,
     private val listenPort: Int,
+    private val routesProvider: () -> List<VrcPanelOscRoute>,
     private val onStatusChanged: () -> Unit,
     private val onAvatarChanged: suspend (String) -> Unit,
     private val onParameterChanged: (String, Value) -> Unit,
@@ -52,6 +54,10 @@ internal class OscService(
 
     @Volatile
     var receivedCount: Int = 0
+        private set
+
+    @Volatile
+    var lastRouteError: String = ""
         private set
 
     private var receiveJob: Job? = null
@@ -126,7 +132,7 @@ internal class OscService(
 
     fun sendMessage(address: String, values: List<Value>): Boolean = sendBatch(listOf(address to values))
 
-    /** 复用同一个 UDP socket 依次发出多条消息；表情追踪转发批量发送时避免逐条创建 socket。 */
+    /** 复用同一个 UDP socket 依次发出多条消息；同时按路由表复制到匹配的 outbound 路由。 */
     fun sendBatch(entries: List<Pair<String, List<Value>>>): Boolean {
         if (entries.isEmpty()) return true
         val fd = socket(AF_INET, SOCK_DGRAM, 0)
@@ -135,32 +141,75 @@ internal class OscService(
             return false
         }
         try {
+            val routes = routesProvider().filter {
+                it.enabled && it.direction.equals("outbound", ignoreCase = true) && it.port in 1..65535
+            }
             return memScoped {
-                val destination = alloc<sockaddr_in>()
-                memset(destination.ptr, 0, sizeOf<sockaddr_in>().convert())
-                destination.sin_family = AF_INET.convert()
-                destination.sin_port = htons(port.toShort()).toUShort()
-                destination.sin_addr.S_un.S_addr = inet_addr(host).convert()
                 var ok = true
                 for ((address, values) in entries) {
                     val packet = buildMessage(address, values)
-                    val sent = packet.usePinned { pinned ->
-                        sendto(
-                            fd,
-                            pinned.addressOf(0),
-                            packet.size,
-                            0,
-                            destination.ptr.reinterpret(),
-                            sizeOf<sockaddr_in>().toInt(),
-                        )
-                    }
-                    if (sent < 0) {
+                    if (!sendPacket(fd, host, port, packet)) {
                         lastError = "OSC 发送失败：$address"
                         ok = false
                         break
                     }
+                    for (route in routes) {
+                        if (!routeMatches(route, address)) continue
+                        val routeHost = route.host.trim().ifBlank { "127.0.0.1" }
+                        if (routeHost == host && route.port == port) continue
+                        if (!sendPacket(fd, routeHost, route.port, packet)) {
+                            lastRouteError = "OSC 路由 ${route.name.ifBlank { route.id }} 发送失败：$address"
+                            Log.warn(lastRouteError)
+                        }
+                    }
                 }
                 ok
+            }
+        } finally {
+            closesocket(fd)
+        }
+    }
+
+    private fun sendPacket(fd: ULong, targetHost: String, targetPort: Int, packet: ByteArray): Boolean = memScoped {
+        val destination = alloc<sockaddr_in>()
+        memset(destination.ptr, 0, sizeOf<sockaddr_in>().convert())
+        destination.sin_family = AF_INET.convert()
+        destination.sin_port = htons(targetPort.toShort()).toUShort()
+        destination.sin_addr.S_un.S_addr = inet_addr(targetHost).convert()
+        val sent = packet.usePinned { pinned ->
+            sendto(
+                fd,
+                pinned.addressOf(0),
+                packet.size,
+                0,
+                destination.ptr.reinterpret(),
+                sizeOf<sockaddr_in>().toInt(),
+            )
+        }
+        sent >= 0
+    }
+
+    private fun routeMatches(route: VrcPanelOscRoute, address: String): Boolean {
+        val prefix = route.addressPrefix.trim()
+        return prefix.isEmpty() || address.startsWith(prefix)
+    }
+
+    private fun forwardInbound(raw: ByteArray, address: String) {
+        val routes = routesProvider().filter {
+            it.enabled && it.direction.equals("inbound", ignoreCase = true) && it.port in 1..65535 &&
+                routeMatches(it, address)
+        }
+        if (routes.isEmpty()) return
+        val fd = socket(AF_INET, SOCK_DGRAM, 0)
+        if (fd.toLong() < 0) return
+        try {
+            for (route in routes) {
+                val routeHost = route.host.trim().ifBlank { "127.0.0.1" }
+                // 防环：不回本机监听端口
+                if (route.port == listenPort && (routeHost == "127.0.0.1" || routeHost == "localhost")) continue
+                if (!sendPacket(fd, routeHost, route.port, raw)) {
+                    lastRouteError = "OSC 入站路由 ${route.name.ifBlank { route.id }} 转发失败：$address"
+                }
             }
         } finally {
             closesocket(fd)
@@ -190,7 +239,9 @@ internal class OscService(
                 continue
             }
             receivedCount += 1
-            val parsed = parsePacket(buffer.copyOf(count)) ?: continue
+            val raw = buffer.copyOf(count)
+            val parsed = parsePacket(raw) ?: continue
+            forwardInbound(raw, parsed.address)
             dispatch(parsed)
         }
     }

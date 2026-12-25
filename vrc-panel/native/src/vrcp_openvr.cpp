@@ -1,6 +1,5 @@
-// OpenVR 悬浮窗：SteamVR Dashboard 入口 + HMD 跟随面板。
-// 页面/数据模型/动作协议复用 vrcp_panel.cpp；RmlUi 通过 RenderInterface_DX11 渲染到
-// 一张 D3D11 离屏纹理，再以 TextureType_DirectX 提交给 IVROverlay。
+// OpenVR 悬浮窗：Dashboard 入口、HMD 跟随面板、粘滞子轮盘与通用插件 surface。
+// 只保留 OpenVR 后端；桌面调试由 ovr-mock-plugin 提供的 mock openvr_api.dll 承担。
 #include "vrcp_internal.h"
 #include "vrcp_panel.h"
 
@@ -8,12 +7,16 @@
 #include <d3d11.h>
 
 #include "RmlUi_Renderer_DX11.h"
+#include <RmlUi/Core.h>
 #include <openvr.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,24 +30,25 @@ constexpr int kDefaultWidth = 1120;
 constexpr int kDefaultHeight = 760;
 // 悬浮窗基准宽度（米），最终乘以 overlay_scale；高度按纹理比例由 OpenVR 推导
 constexpr float kBaseWidthMeters = 1.25f;
-// Dashboard 内显示的悬浮窗按 HMD 面板宽度再放大一倍（SteamVR 里默认观感偏小）
 constexpr float kDashboardWidthFactor = 2.0f;
+constexpr float kSurfaceBaseWidthMeters = 1.05f;
 
-// 径向轮盘：按住左 X 在面前展开，左手柄相对按下点位移选择扇区
+// 径向轮盘：按住左 X 在面前展开，左手柄相对按下点位移选择扇区；群组松手进入粘滞子轮盘。
 constexpr const char* kWheelOverlayKey = "moe.lolosia.vrcpanel.wheel";
 constexpr float kWheelWidthMeters = 0.54f;
 constexpr float kWheelForwardMeters = 0.62f;
 constexpr float kWheelUpOffsetMeters = -0.02f;
 constexpr float kWheelDeadzoneMeters = 0.06f;
-// 指针最大位移（也是切换到「手柄带动原点」的边界）；再往外移动时原点跟着手走
 constexpr float kWheelMaxRadiusMeters = 0.15f;
-// 手柄旋转（指向变化）叠加到光标：每单位方向分量变化折算的米数
 constexpr float kWheelAimGainMeters = 0.16f;
+constexpr float kWheelCursorMaxRadiusPx = 120.0f;
+constexpr float kWheelSubCursorMaxRadiusPx = 88.0f;
+constexpr float kWheelCursorHalfPx = 14.0f;
+constexpr ULONGLONG kWheelSubCooldownMs = 140;
 constexpr const wchar_t* kWheelActionsDirName = L"openvr";
 constexpr const wchar_t* kWheelManifestName = L"vrcp_actions.json";
 constexpr const wchar_t* kWheelBindingsName = L"vrcp_bindings_oculus_touch.json";
 
-// 写入数据目录的 OpenVR Input 动作清单（默认绑定 PICO Connect 暴露的 oculus_touch：左 X → OpenWheel）
 constexpr const char* kActionManifestJson = R"JSON({
   "default_bindings": [
     {
@@ -122,7 +126,6 @@ Vec3f Normalize(const Vec3f& v) {
     return {v.x / length, v.y / length, v.z / length};
 }
 
-// 只取头显朝向的水平分量（Yaw），用于轮盘输入平面（手柄左右/上下不跟随俯仰）
 void YawOnlyBasis(const vr::HmdMatrix34_t& hmd, Vec3f& right, Vec3f& up, Vec3f& forward) {
     up = {0.0f, 1.0f, 0.0f};
     const Vec3f raw_right = PoseAxis(hmd, 0);
@@ -138,8 +141,6 @@ void YawOnlyBasis(const vr::HmdMatrix34_t& hmd, Vec3f& right, Vec3f& up, Vec3f& 
     forward = Normalize(Cross(up, right));
 }
 
-// 地平线锁定公告板：朝向跟随视线俯仰/偏航（低头也能看到），但不跟随头部横滚，
-// 轮盘的左右方向保持水平（ground-aligned），不会随歪头倾斜。
 void HorizonLockedBasis(const vr::HmdMatrix34_t& hmd, Vec3f& right, Vec3f& up, Vec3f& forward) {
     const Vec3f back = PoseAxis(hmd, 2);
     forward = Normalize({-back.x, -back.y, -back.z});
@@ -149,7 +150,6 @@ void HorizonLockedBasis(const vr::HmdMatrix34_t& hmd, Vec3f& right, Vec3f& up, V
     if (right_length > 1e-4f) {
         right = {flat_right.x / right_length, 0.0f, flat_right.z / right_length};
     } else {
-        // 视线正对天/地时用头显右向量的水平分量兜底
         const Vec3f raw_right = PoseAxis(hmd, 0);
         const Vec3f horizontal = {raw_right.x, 0.0f, raw_right.z};
         const float length = std::sqrt(horizontal.x * horizontal.x + horizontal.z * horizontal.z);
@@ -167,7 +167,6 @@ bool WriteTextFile(const std::wstring& path, const char* text) {
     return ok;
 }
 
-// 写到插件数据目录的简易诊断日志，便于无控制台时排查原生初始化问题
 class OverlayTrace {
 public:
     void Open(const std::string& data_dir) {
@@ -210,8 +209,11 @@ std::wstring ReadRegistryString(HKEY root, const wchar_t* subkey, const wchar_t*
 
 std::vector<std::wstring> OpenVrDllCandidates(const std::string& configured) {
     std::vector<std::wstring> candidates;
-    if (!configured.empty()) candidates.push_back(vrcp::Utf8ToWide(configured));
-
+    if (!configured.empty()) {
+        candidates.push_back(vrcp::Utf8ToWide(configured));
+        // 明确指定了 DLL（例如 mock 运行时）时不再回退 SteamVR，避免配错路径悄悄切到真实运行时
+        return candidates;
+    }
     auto addVrRoot = [&](const std::wstring& root) {
         if (!root.empty()) candidates.push_back(root + L"\\bin\\win64\\openvr_api.dll");
     };
@@ -250,7 +252,9 @@ struct OpenVrLibrary {
             if (module != nullptr) break;
         }
         if (module == nullptr) {
-            error = "未找到 openvr_api.dll（请安装 SteamVR，或在设置中指定路径）";
+            error = configured.empty()
+                ? "未找到 openvr_api.dll（请安装 SteamVR，或在设置中指定路径）"
+                : "加载 openvr_api.dll 失败：" + configured;
             return false;
         }
         is_hmd_present = reinterpret_cast<decltype(is_hmd_present)>(GetProcAddress(module, "VR_IsHmdPresent"));
@@ -293,7 +297,6 @@ struct OpenVrLibrary {
     }
 };
 
-// RmlUi 需要一个系统接口；悬浮窗没有桌面窗口，只实现时间与日志输出即可。
 class OverlaySystemInterface final : public Rml::SystemInterface {
 public:
     OverlaySystemInterface() {
@@ -336,7 +339,6 @@ HWND CreateHostWindow() {
     wc.lpfnWndProc = &OverlayWndProc;
     wc.hInstance = instance;
     wc.lpszClassName = kHostWindowClass;
-    // 同一进程内重复启动引擎时类已注册，忽略 ERROR_CLASS_ALREADY_EXISTS
     RegisterClassExW(&wc);
     return CreateWindowExW(0, kHostWindowClass, L"VRC Panel Overlay Host", 0, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
 }
@@ -347,7 +349,6 @@ std::string FormatHex(const char* what, long value) {
     return std::string(buffer);
 }
 
-// 把离屏纹理读回并写成 BMP（32 位 BGRA，自下而上），用于无头显时核对渲染结果。
 bool DumpTextureBmp(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture, int width, int height,
                     const std::wstring& path) {
     D3D11_TEXTURE2D_DESC desc = {};
@@ -402,8 +403,6 @@ bool DumpTextureBmp(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Te
     return true;
 }
 
-// 把 SteamVR 悬浮窗事件映射为 RmlUi 鼠标事件。
-// OpenVR 鼠标坐标以左下角为原点，RmlUi 以左上角为原点。
 bool ProcessOverlayEvents(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle, Rml::Context* context, int width, int height,
                           OverlayTrace& trace) {
     bool handled = false;
@@ -423,19 +422,12 @@ bool ProcessOverlayEvents(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle,
                 const int y = height - 1 - std::clamp(static_cast<int>(event.data.mouse.y), 0, std::max(height - 1, 0));
                 context->ProcessMouseMove(x, y, 0);
                 int button = -1;
-                if ((event.data.mouse.button & vr::VRMouseButton_Left) != 0) {
-                    button = 0;
-                } else if ((event.data.mouse.button & vr::VRMouseButton_Right) != 0) {
-                    button = 1;
-                } else if ((event.data.mouse.button & vr::VRMouseButton_Middle) != 0) {
-                    button = 2;
-                }
+                if ((event.data.mouse.button & vr::VRMouseButton_Left) != 0) button = 0;
+                else if ((event.data.mouse.button & vr::VRMouseButton_Right) != 0) button = 1;
+                else if ((event.data.mouse.button & vr::VRMouseButton_Middle) != 0) button = 2;
                 if (button >= 0) {
-                    if (event.eventType == vr::VREvent_MouseButtonDown) {
-                        context->ProcessMouseButtonDown(button, 0);
-                    } else {
-                        context->ProcessMouseButtonUp(button, 0);
-                    }
+                    if (event.eventType == vr::VREvent_MouseButtonDown) context->ProcessMouseButtonDown(button, 0);
+                    else context->ProcessMouseButtonUp(button, 0);
                 }
                 handled = true;
                 break;
@@ -447,7 +439,6 @@ bool ProcessOverlayEvents(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle,
             }
             case vr::VREvent_ScrollDiscrete:
             case vr::VREvent_ScrollSmooth: {
-                // 与 Win32 后端一致：滚轮向上（ydelta 为正）对应 RmlUi 负增量
                 context->ProcessMouseWheel(-event.data.scroll.ydelta, 0);
                 handled = true;
                 break;
@@ -465,6 +456,99 @@ bool ProcessOverlayEvents(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle,
     return handled;
 }
 
+std::string InlineSurfaceStyles(const std::string& rml, const std::string& rcss) {
+    if (rcss.empty()) return rml;
+    std::string doc = rml;
+    const std::string style = "<style>\n" + rcss + "\n</style>";
+    const std::string placeholder = "<!--STYLE-->";
+    const size_t pos = doc.find(placeholder);
+    if (pos != std::string::npos) {
+        doc.replace(pos, placeholder.size(), style);
+        return doc;
+    }
+    const size_t head = doc.find("<head>");
+    if (head != std::string::npos) doc.insert(head + 6, style);
+    return doc;
+}
+
+struct SurfaceRowRuntime {
+    Rml::String key;
+    Rml::String title;
+    Rml::String meta;
+    Rml::String value;
+    Rml::String state;
+    Rml::String action;
+    Rml::String arg;
+};
+
+struct SurfaceRuntime {
+    std::string key;
+    std::string title;
+    int width = 640;
+    int height = 360;
+    bool visible = true;
+    bool interactive = false;
+    bool click_through = false;
+    int input_mode = VRCP_SURFACE_INPUT_NONE;
+    double offset_x = 0.0;
+    double offset_y = -0.29;
+    double distance = 1.35;
+    double scale = 1.0;
+    double opacity = 0.85;
+    std::string rml;
+    std::string rcss;
+    uint64_t applied_meta_revision = 0;
+    uint64_t applied_model_revision = 0;
+
+    Rml::Context* context = nullptr;
+    Rml::ElementDocument* document = nullptr;
+    Rml::DataModelHandle handle;
+    Rml::String title_text;
+    Rml::String subtitle;
+    Rml::String status;
+    Rml::String source;
+    Rml::String target;
+    Rml::String original;
+    Rml::String translated;
+    Rml::String previous;
+    Rml::String note;
+    Rml::String error;
+    bool has_error = false;
+    bool has_content = false;
+    bool has_previous = false;
+    bool rows_empty = true;
+    std::vector<SurfaceRowRuntime> rows;
+
+    int tex_width = 0;
+    int tex_height = 0;
+    ID3D11Texture2D* texture = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    vr::VROverlayHandle_t overlay = vr::k_ulOverlayHandleInvalid;
+    bool needs_render = true;
+    double next_scheduled_render = 0.0;
+};
+
+struct SurfaceSnapshot {
+    std::string key;
+    std::string title;
+    int width = 640;
+    int height = 360;
+    bool visible = true;
+    bool interactive = false;
+    bool click_through = false;
+    int input_mode = VRCP_SURFACE_INPUT_NONE;
+    double offset_x = 0.0;
+    double offset_y = -0.29;
+    double distance = 1.35;
+    double scale = 1.0;
+    double opacity = 0.85;
+    std::string rml;
+    std::string rcss;
+    uint64_t meta_revision = 0;
+    uint64_t model_revision = 0;
+    vrcp::SurfaceModel model;
+};
+
 struct OverlayResources {
     HWND hwnd = nullptr;
     OverlayWindowState window_state;
@@ -472,6 +556,7 @@ struct OverlayResources {
     bool vr_started = false;
     vr::IVROverlay* overlay = nullptr;
     vr::IVRSystem* system = nullptr;
+    vr::IVRInput* input = nullptr;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* device_context = nullptr;
     ID3D11Texture2D* texture = nullptr;
@@ -483,7 +568,6 @@ struct OverlayResources {
     vr::VROverlayHandle_t dashboard_thumb = vr::k_ulOverlayHandleInvalid;
     vr::VROverlayHandle_t hmd_overlay = vr::k_ulOverlayHandleInvalid;
 
-    vr::IVRInput* input = nullptr;
     vr::VRActionSetHandle_t wheel_action_set = vr::k_ulInvalidActionSetHandle;
     vr::VRActionHandle_t wheel_action = vr::k_ulInvalidActionHandle;
     vr::VROverlayHandle_t wheel_overlay = vr::k_ulOverlayHandleInvalid;
@@ -491,16 +575,264 @@ struct OverlayResources {
     ID3D11RenderTargetView* wheel_rtv = nullptr;
     bool wheel_ready = false;
     bool wheel_visible = false;
-    bool wheel_held_prev = false;
-    bool wheel_last_active = false;
-    bool wheel_last_state = false;
-    int wheel_sector = -1;
+
+    // 轮盘状态机：Idle / RootHold 主轮盘按住 / SubActive 粘滞子轮盘
+    int wheel_mode = 0;
+    int wheel_root_slot = -1;
+    int wheel_sub_slot = -1;
+    int wheel_sub_root_slot = -1;
+    bool wheel_action_prev = false;
+    bool wheel_sub_confirm_down = false;
+    ULONGLONG wheel_sub_entered = 0;
     Vec3f wheel_ctrl_origin = {};
     Vec3f wheel_axis_right = {};
     Vec3f wheel_axis_up = {};
-    float wheel_ctrl_press_aim_x = 0.0f;
-    float wheel_ctrl_press_aim_y = 0.0f;
+    float wheel_press_aim_x = 0.0f;
+    float wheel_press_aim_y = 0.0f;
+    Vec3f wheel_sub_origin = {};
+    float wheel_sub_aim_x = 0.0f;
+    float wheel_sub_aim_y = 0.0f;
+    float wheel_cursor_center_x = 256.0f;
+    float wheel_cursor_center_y = 256.0f;
+    float wheel_sub_center_x = 256.0f;
+    float wheel_sub_center_y = 256.0f;
+    bool wheel_last_state = false;
+
+    std::map<std::string, std::unique_ptr<SurfaceRuntime>> surfaces;
+    std::unique_ptr<RenderInterface_DX11> shared_renderer_owner;
 };
+
+SurfaceSnapshot MakeSurfaceSnapshot(const vrcp::SurfaceEntry& entry) {
+    SurfaceSnapshot snap;
+    snap.key = entry.key;
+    snap.title = entry.title;
+    snap.width = entry.width;
+    snap.height = entry.height;
+    snap.visible = entry.visible;
+    snap.interactive = entry.interactive;
+    snap.click_through = entry.click_through;
+    snap.input_mode = entry.input_mode;
+    snap.offset_x = entry.offset_x;
+    snap.offset_y = entry.offset_y;
+    snap.distance = entry.distance;
+    snap.scale = entry.scale;
+    snap.opacity = entry.opacity;
+    snap.rml = entry.rml;
+    snap.rcss = entry.rcss;
+    snap.meta_revision = entry.meta_revision;
+    snap.model_revision = entry.model.revision;
+    snap.model = entry.model;
+    return snap;
+}
+
+void EmitSurfaceEvent(const std::string& key,
+                      const char* type,
+                      const std::string& action,
+                      const std::string& arg,
+                      float x,
+                      float y,
+                      int32_t state) {
+    vrcp_surface_event_callback callback = nullptr;
+    void* user = nullptr;
+    {
+        vrcp::EngineShared& shared = vrcp::Shared();
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        callback = shared.surface_event_callback;
+        user = shared.surface_event_user;
+    }
+    if (callback != nullptr) {
+        callback(user, key.c_str(), type, action.c_str(), arg.c_str(), x, y, state);
+    }
+}
+
+bool ParseBoolText(const std::string& text) {
+    return text == "1" || text == "true" || text == "True" || text == "TRUE" || text == "yes";
+}
+
+bool ApplySurfaceModelValues(SurfaceRuntime& rt, const vrcp::SurfaceModel& model, bool mark_dirty) {
+    bool changed = false;
+    auto dirty = [&](const char* name) {
+        if (mark_dirty) rt.handle.DirtyVariable(name);
+    };
+    auto scalar_text = [&](const char* name) -> const std::string* {
+        auto it = model.scalars.find(name);
+        return it == model.scalars.end() ? nullptr : &it->second.text;
+    };
+    auto assign_string = [&](const char* variable, Rml::String& field) {
+        const std::string* value = scalar_text(variable);
+        const Rml::String next = value != nullptr ? Rml::String(value->c_str()) : Rml::String();
+        if (field != next) {
+            field = next;
+            dirty(variable);
+            changed = true;
+        }
+    };
+    assign_string("title", rt.title_text);
+    assign_string("subtitle", rt.subtitle);
+    assign_string("status", rt.status);
+    assign_string("source", rt.source);
+    assign_string("target", rt.target);
+    assign_string("original", rt.original);
+    assign_string("translated", rt.translated);
+    assign_string("previous", rt.previous);
+    assign_string("note", rt.note);
+    assign_string("error", rt.error);
+
+    auto assign_bool = [&](const char* variable, bool& field, bool fallback) {
+        const std::string* explicit_value = scalar_text(variable);
+        const bool next = explicit_value != nullptr ? ParseBoolText(*explicit_value) : fallback;
+        if (field != next) {
+            field = next;
+            dirty(variable);
+            changed = true;
+        }
+    };
+    assign_bool("hasError", rt.has_error, !rt.error.empty());
+    assign_bool("hasContent", rt.has_content, !rt.original.empty() || !rt.translated.empty());
+    assign_bool("hasPrevious", rt.has_previous, !rt.previous.empty());
+
+    std::vector<SurfaceRowRuntime> next_rows;
+    next_rows.reserve(model.rows.size());
+    for (const vrcp::SurfaceRowModel& source : model.rows) {
+        SurfaceRowRuntime row;
+        row.key = source.key.c_str();
+        row.title = source.title.c_str();
+        row.meta = source.meta.c_str();
+        row.value = source.value.c_str();
+        row.state = source.state.c_str();
+        row.action = source.action.c_str();
+        row.arg = source.arg.c_str();
+        next_rows.push_back(std::move(row));
+    }
+    bool rows_changed = next_rows.size() != rt.rows.size();
+    if (!rows_changed) {
+        for (size_t i = 0; i < next_rows.size(); ++i) {
+            const SurfaceRowRuntime& a = next_rows[i];
+            const SurfaceRowRuntime& b = rt.rows[i];
+            if (a.key != b.key || a.title != b.title || a.meta != b.meta || a.value != b.value ||
+                a.state != b.state || a.action != b.action || a.arg != b.arg) {
+                rows_changed = true;
+                break;
+            }
+        }
+    }
+    if (rows_changed) {
+        rt.rows = std::move(next_rows);
+        dirty("rows");
+        changed = true;
+    }
+    const bool rows_empty = rt.rows.empty();
+    if (rt.rows_empty != rows_empty) {
+        rt.rows_empty = rows_empty;
+        dirty("rowsEmpty");
+        changed = true;
+    }
+    return changed;
+}
+
+bool CreateSurfaceContext(RenderInterface_DX11* renderer,
+                          ID3D11Device* device,
+                          ID3D11DeviceContext* device_context,
+                          OverlayResources& res,
+                          SurfaceRuntime& rt,
+                          const SurfaceSnapshot& snap,
+                          OverlayTrace& trace) {
+    (void)renderer;
+    (void)device;
+    (void)device_context;
+    const std::string context_name = "surface:" + rt.key;
+    Rml::Context* context = Rml::CreateContext(context_name, Rml::Vector2i(rt.width, rt.height));
+    if (context == nullptr) {
+        trace.Write("创建 surface 上下文失败：" + rt.key);
+        return false;
+    }
+    Rml::DataModelConstructor constructor = context->CreateDataModel("surface");
+    if (!constructor) {
+        Rml::RemoveContext(context_name);
+        trace.Write("创建 surface 数据模型失败：" + rt.key);
+        return false;
+    }
+    auto row_handle = constructor.RegisterStruct<SurfaceRowRuntime>();
+    if (!row_handle) {
+        Rml::RemoveContext(context_name);
+        return false;
+    }
+    row_handle.RegisterMember("key", &SurfaceRowRuntime::key);
+    row_handle.RegisterMember("title", &SurfaceRowRuntime::title);
+    row_handle.RegisterMember("meta", &SurfaceRowRuntime::meta);
+    row_handle.RegisterMember("value", &SurfaceRowRuntime::value);
+    row_handle.RegisterMember("state", &SurfaceRowRuntime::state);
+    row_handle.RegisterMember("action", &SurfaceRowRuntime::action);
+    row_handle.RegisterMember("arg", &SurfaceRowRuntime::arg);
+
+    const bool bound =
+        constructor.RegisterArray<std::vector<SurfaceRowRuntime>>() &&
+        constructor.Bind("title", &rt.title_text) &&
+        constructor.Bind("subtitle", &rt.subtitle) &&
+        constructor.Bind("status", &rt.status) &&
+        constructor.Bind("source", &rt.source) &&
+        constructor.Bind("target", &rt.target) &&
+        constructor.Bind("original", &rt.original) &&
+        constructor.Bind("translated", &rt.translated) &&
+        constructor.Bind("previous", &rt.previous) &&
+        constructor.Bind("note", &rt.note) &&
+        constructor.Bind("error", &rt.error) &&
+        constructor.Bind("hasError", &rt.has_error) &&
+        constructor.Bind("hasContent", &rt.has_content) &&
+        constructor.Bind("hasPrevious", &rt.has_previous) &&
+        constructor.Bind("rowsEmpty", &rt.rows_empty) &&
+        constructor.Bind("rows", &rt.rows) &&
+        constructor.BindEventCallback("action", [&res, key = rt.key](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& arguments) {
+            (void)res;
+            std::string action;
+            std::string arg;
+            if (!arguments.empty() && arguments[0].GetType() == Rml::Variant::STRING) action = arguments[0].Get<Rml::String>();
+            if (arguments.size() > 1 && arguments[1].GetType() == Rml::Variant::STRING) arg = arguments[1].Get<Rml::String>();
+            EmitSurfaceEvent(key, "action", action, arg, 0.0f, 0.0f, 0);
+        });
+    if (!bound) {
+        Rml::RemoveContext(context_name);
+        trace.Write("绑定 surface 数据模型失败：" + rt.key);
+        return false;
+    }
+    rt.context = context;
+    rt.document = nullptr;
+    rt.handle = constructor.GetModelHandle();
+    rt.title_text.clear();
+    rt.subtitle.clear();
+    rt.status.clear();
+    rt.source.clear();
+    rt.target.clear();
+    rt.original.clear();
+    rt.translated.clear();
+    rt.previous.clear();
+    rt.note.clear();
+    rt.error.clear();
+    rt.has_error = false;
+    rt.has_content = false;
+    rt.has_previous = false;
+    rt.rows.clear();
+    rt.rows_empty = true;
+    ApplySurfaceModelValues(rt, snap.model, false);
+
+    const std::string document = InlineSurfaceStyles(rt.rml, rt.rcss);
+    const std::string url = "vrcpanel://surface/" + rt.key + ".rml";
+    rt.document = context->LoadDocumentFromMemory(document, url);
+    if (rt.document == nullptr) {
+        Rml::RemoveContext(context_name);
+        rt.context = nullptr;
+        rt.document = nullptr;
+        trace.Write("加载 surface RML 失败：" + rt.key);
+        return false;
+    }
+    rt.document->Show();
+    rt.needs_render = true;
+    return true;
+}
+
+}  // namespace
+
+namespace {
 
 int32_t RunOverlayInternal(const vrcp_config& config) {
     using namespace vrcp;
@@ -508,7 +840,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     const std::string data_dir = CopyField(config.data_dir, sizeof(config.data_dir));
     OverlayTrace trace;
     trace.Open(data_dir);
-    // 调试开关：设置环境变量 VRCP_OVERLAY_DUMP=1 后每次重绘导出 overlay-preview.bmp
     wchar_t dump_env[8] = {};
     const bool dump_frames = GetEnvironmentVariableW(L"VRCP_OVERLAY_DUMP", dump_env, static_cast<DWORD>(std::size(dump_env))) > 0 &&
                              dump_env[0] != L'0' && !data_dir.empty();
@@ -526,7 +857,28 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     if (!wheel_document_loaded) trace.Write("加载轮盘界面失败：" + wheel_document_error);
 
     OverlayResources res;
+    auto destroy_surface = [&](const std::string& key, SurfaceRuntime& rt) {
+        if (res.overlay != nullptr && rt.overlay != vr::k_ulOverlayHandleInvalid) {
+            res.overlay->DestroyOverlay(rt.overlay);
+        }
+        rt.overlay = vr::k_ulOverlayHandleInvalid;
+        if (rt.context != nullptr) {
+            Rml::RemoveContext(("surface:" + key).c_str());
+            rt.context = nullptr;
+            rt.document = nullptr;
+        }
+        if (rt.rtv != nullptr) {
+            rt.rtv->Release();
+            rt.rtv = nullptr;
+        }
+        if (rt.texture != nullptr) {
+            rt.texture->Release();
+            rt.texture = nullptr;
+        }
+    };
     auto cleanup = [&]() {
+        for (auto& item : res.surfaces) destroy_surface(item.first, *item.second);
+        res.surfaces.clear();
         res.session.Shutdown();
         if (res.overlay != nullptr) {
             if (res.dashboard_main != vr::k_ulOverlayHandleInvalid) res.overlay->DestroyOverlay(res.dashboard_main);
@@ -570,11 +922,18 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             }
             res.overlay = nullptr;
             res.system = nullptr;
+            res.input = nullptr;
             res.lib.Unload();
         }
         if (res.hwnd != nullptr) {
             DestroyWindow(res.hwnd);
             res.hwnd = nullptr;
+        }
+        {
+            EngineShared& shared = Shared();
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            shared.hwnd = nullptr;
+            shared.native_context = {};
         }
     };
 
@@ -587,14 +946,14 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         return VRCP_E_INIT;
     }
     if (!res.lib.is_runtime_installed()) {
-        SetLastError("未检测到 SteamVR 运行时（请先安装/启动 SteamVR）");
-        trace.Write("SteamVR 运行时未安装");
+        SetLastError("未检测到 OpenVR 运行时（请先安装/启动 SteamVR）");
+        trace.Write("OpenVR 运行时未安装");
         cleanup();
         return VRCP_E_INIT;
     }
     if (!res.lib.is_hmd_present()) {
-        SetLastError("未检测到 SteamVR 头显（请先启动 SteamVR 并连接头显）");
-        trace.Write("未检测到 SteamVR 头显或 SteamVR 未启动");
+        SetLastError("未检测到 OpenVR 头显（请先启动 SteamVR 并连接头显）");
+        trace.Write("未检测到 OpenVR 头显或 SteamVR 未启动");
         cleanup();
         return VRCP_E_INIT;
     }
@@ -619,7 +978,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     res.system = reinterpret_cast<vr::IVRSystem*>(res.lib.get_generic_interface(vr::IVRSystem_Version, &interface_error));
     if (res.system != nullptr) res.system->SetSDKVersion(vr::k_nSteamVRVersionMajor, vr::k_nSteamVRVersionMinor, vr::k_nSteamVRVersionBuild);
 
-    // 1.5) OpenVR Input 动作清单：左 X → 轮盘开关（需在 SetActionManifestPath 之后才能 PollNextEvent / UpdateActionState）
+    // 1.5) OpenVR Input 动作清单：左 X → 轮盘开关
     if (config.wheel_enabled != 0) {
         vr::EVRInitError input_error = vr::VRInitError_None;
         res.input = reinterpret_cast<vr::IVRInput*>(res.lib.get_generic_interface(vr::IVRInput_Version, &input_error));
@@ -653,9 +1012,9 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     }
     SetWindowLongPtrW(res.hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&res.window_state));
 
-    // 3) D3D11 设备与离屏纹理（RmlUi 渲染目标 + OpenVR 纹理）
-    const int width = config.window_width > 0 ? config.window_width : kDefaultWidth;
-    const int height = config.window_height > 0 ? config.window_height : kDefaultHeight;
+    // 3) D3D11 设备与离屏纹理
+    const int width = kDefaultWidth;
+    const int height = kDefaultHeight;
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &res.device, &level,
@@ -709,7 +1068,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
     }
 
-    // 5) 创建 Dashboard 悬浮窗（SteamVR Dashboard → Add-ons 入口，可交互）
+    // 5) Dashboard / HMD / 轮盘悬浮窗
     auto set_mouse_input = [&](vr::VROverlayHandle_t handle) {
         res.overlay->SetOverlayInputMethod(handle, vr::VROverlayInputMethod_Mouse);
         vr::HmdVector2_t mouse_scale = {};
@@ -738,7 +1097,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     res.overlay->SetOverlayWidthInMeters(res.dashboard_main, width_meters * kDashboardWidthFactor);
     res.overlay->SetOverlayAlpha(res.dashboard_main, opacity);
 
-    // 入口缩略图：native/ui/icon.png（可选，缺失时 SteamVR 显示默认占位）
     const std::string ui_dir = CopyField(config.ui_dir, sizeof(config.ui_dir));
     const std::wstring icon_path = (ui_dir.empty() ? ModuleDirectory() + L"\\ui" : Utf8ToWide(ui_dir)) + L"\\icon.png";
     if (FileExists(icon_path)) {
@@ -746,7 +1104,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         res.overlay->SetOverlayFromFile(res.dashboard_thumb, icon_utf8.c_str());
     }
 
-    // 6) HMD 跟随悬浮窗（可选，由 overlay_enabled 控制；只读展示，交互走 Dashboard）
     if (config.overlay_enabled != 0) {
         overlay_error = res.overlay->CreateOverlay(kHmdOverlayKey, "VRC Panel（HMD）", &res.hmd_overlay);
         if (overlay_error != vr::VROverlayError_None) {
@@ -773,7 +1130,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
     }
 
-    // 6.5) 轮盘悬浮窗（常驻隐藏，按住左 X 时显示在面前；透明背景使用预乘 alpha）
     const bool wheel_input_ready = res.input != nullptr &&
         res.wheel_action_set != vr::k_ulInvalidActionSetHandle &&
         res.wheel_action != vr::k_ulInvalidActionHandle;
@@ -806,7 +1162,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         trace.Write("轮盘未启用：轮盘界面或 OpenVR 输入动作未就绪");
     }
 
-    // 7) 首帧渲染并提交纹理
+    // 6) 首帧渲染并提交纹理
     bool dumped_once = false;
     auto submit_texture = [&]() {
         res.renderer->Clear(res.rtv);
@@ -837,7 +1193,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             }
         }
     };
-    // 轮盘渲染：透明清屏 + 预乘 alpha（与 RmlUi DX11 混合模式一致）
     auto submit_wheel_texture = [&]() {
         if (!res.wheel_ready || res.session.wheel_context() == nullptr) return;
         res.renderer->SetViewport(vrcp::kWheelSize, vrcp::kWheelSize);
@@ -868,26 +1223,274 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     submit_texture();
 
     if (res.wheel_ready && dump_frames) {
-        // 预览导出右扇区激活 + 光标在右侧的状态，便于核对高亮、光标与文字居中
-        res.session.SetWheelSector(0);
-        res.session.SetWheelCursor(1.0f, 0.0f);
+        res.session.SetWheelRootSector(0);
+        res.session.SetWheelCursorPx(kWheelCenterPx + kWheelCursorMaxRadiusPx - kWheelCursorHalfPx,
+                                     kWheelCenterPx - kWheelCursorHalfPx);
         submit_wheel_texture();
-        res.session.SetWheelSector(-1);
-        res.session.SetWheelCursor(0.0f, 0.0f);
-        trace.Write("已导出轮盘预览：overlay-wheel-preview.bmp");
+        DumpTextureBmp(res.device, res.device_context, res.wheel_texture, vrcp::kWheelSize, vrcp::kWheelSize,
+                       Utf8ToWide(data_dir) + L"\\overlay-wheel-root-preview.bmp");
+        res.session.SetWheelRootSector(1);
+        res.session.SetWheelSubVisible(true, 1);
+        res.session.SetWheelSubCenterPx(kWheelCenterPx, kWheelCenterPx);
+        res.session.SetWheelSubSector(0);
+        res.session.SetWheelCursorPx(kWheelCenterPx + kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx,
+                                     kWheelCenterPx - kWheelCursorHalfPx);
+        submit_wheel_texture();
+        DumpTextureBmp(res.device, res.device_context, res.wheel_texture, vrcp::kWheelSize, vrcp::kWheelSize,
+                       Utf8ToWide(data_dir) + L"\\overlay-wheel-sub-preview.bmp");
+        res.session.SetWheelSubVisible(false, -1);
+        res.session.SetWheelRootSector(-1);
+        res.session.SetWheelSubSector(-1);
+        res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
+        submit_wheel_texture();
+        trace.Write("已导出轮盘预览：overlay-wheel-preview.bmp / root / sub");
     }
 
     {
         EngineShared& shared = Shared();
         std::lock_guard<std::mutex> lock(shared.mutex);
         shared.hwnd = res.hwnd;
+        shared.native_context.abi_version = VRCP_NATIVE_OVERLAY_CONTEXT_VERSION;
+        shared.native_context.generation = shared.generation;
+        shared.native_context.vr_system = res.system;
+        shared.native_context.vr_overlay = res.overlay;
+        shared.native_context.vr_input = res.input;
+        shared.native_context.d3d_device = res.device;
+        shared.native_context.d3d_context = res.device_context;
     }
-    // 不自动抢占 SteamVR Dashboard；入口常驻 Dashboard → Add-ons → VRC Panel
     trace.Write("OpenVR 悬浮窗初始化完成（" + std::to_string(width) + "x" + std::to_string(height) +
                 "）；入口：SteamVR Dashboard → Add-ons → VRC Panel");
     SignalInit(VRCP_OK);
 
-    // 轮盘输入：按住左 X 在面前展开；左手柄相对按下点的位移映射扇区；松开执行，死区取消
+    // 7) 通用 surface 同步与渲染
+    auto ensure_surface_texture = [&](SurfaceRuntime& rt) -> bool {
+        if (rt.texture != nullptr && rt.rtv != nullptr && rt.tex_width == rt.width && rt.tex_height == rt.height) return true;
+        if (rt.rtv != nullptr) {
+            rt.rtv->Release();
+            rt.rtv = nullptr;
+        }
+        if (rt.texture != nullptr) {
+            rt.texture->Release();
+            rt.texture = nullptr;
+        }
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = static_cast<UINT>(std::max(rt.width, 1));
+        desc.Height = static_cast<UINT>(std::max(rt.height, 1));
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        HRESULT create_result = res.device->CreateTexture2D(&desc, nullptr, &rt.texture);
+        if (FAILED(create_result) || rt.texture == nullptr) {
+            trace.Write("创建 surface 纹理失败：" + rt.key);
+            return false;
+        }
+        create_result = res.device->CreateRenderTargetView(rt.texture, nullptr, &rt.rtv);
+        if (FAILED(create_result) || rt.rtv == nullptr) {
+            trace.Write("创建 surface 渲染目标失败：" + rt.key);
+            rt.texture->Release();
+            rt.texture = nullptr;
+            return false;
+        }
+        rt.tex_width = rt.width;
+        rt.tex_height = rt.height;
+        if (rt.context != nullptr) rt.context->SetDimensions(Rml::Vector2i(rt.width, rt.height));
+        rt.needs_render = true;
+        return true;
+    };
+    auto update_surface_overlay = [&](SurfaceRuntime& rt) {
+        if (res.overlay == nullptr) return;
+        if (rt.overlay == vr::k_ulOverlayHandleInvalid) {
+            vr::EVROverlayError create_error = res.overlay->CreateOverlay(rt.key.c_str(), rt.title.c_str(), &rt.overlay);
+            if (create_error == vr::VROverlayError_KeyInUse) {
+                create_error = res.overlay->FindOverlay(rt.key.c_str(), &rt.overlay);
+            }
+            if (create_error != vr::VROverlayError_None) {
+                trace.Write("创建 surface 悬浮窗失败：" + rt.key + " " + res.overlay->GetOverlayErrorNameFromEnum(create_error));
+                rt.overlay = vr::k_ulOverlayHandleInvalid;
+                return;
+            }
+            res.overlay->SetOverlaySortOrder(rt.overlay, 120);
+        }
+        if (rt.input_mode == VRCP_SURFACE_INPUT_STEAMVR) {
+            res.overlay->SetOverlayInputMethod(rt.overlay, vr::VROverlayInputMethod_Mouse);
+            vr::HmdVector2_t mouse_scale = {};
+            mouse_scale.v[0] = static_cast<float>(rt.width);
+            mouse_scale.v[1] = static_cast<float>(rt.height);
+            res.overlay->SetOverlayMouseScale(rt.overlay, &mouse_scale);
+        } else {
+            res.overlay->SetOverlayInputMethod(rt.overlay, vr::VROverlayInputMethod_None);
+        }
+        res.overlay->SetOverlayWidthInMeters(rt.overlay, static_cast<float>(kSurfaceBaseWidthMeters * std::clamp(rt.scale, 0.2, 4.0)));
+        res.overlay->SetOverlayAlpha(rt.overlay, static_cast<float>(std::clamp(rt.opacity, 0.1, 1.0)));
+        vr::HmdMatrix34_t transform = {};
+        transform.m[0][0] = 1.0f;
+        transform.m[1][1] = 1.0f;
+        transform.m[2][2] = 1.0f;
+        transform.m[0][3] = static_cast<float>(rt.offset_x);
+        transform.m[1][3] = static_cast<float>(rt.offset_y);
+        transform.m[2][3] = static_cast<float>(-std::clamp(rt.distance, 0.4, 6.0));
+        res.overlay->SetOverlayTransformTrackedDeviceRelative(rt.overlay, vr::k_unTrackedDeviceIndex_Hmd, &transform);
+        if (rt.visible) {
+            res.overlay->ShowOverlay(rt.overlay);
+        } else {
+            res.overlay->HideOverlay(rt.overlay);
+        }
+    };
+    auto render_surface = [&](SurfaceRuntime& rt) {
+        if (rt.context == nullptr || rt.texture == nullptr || rt.rtv == nullptr) return;
+        res.renderer->SetViewport(rt.width, rt.height);
+        const float transparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        res.device_context->ClearRenderTargetView(rt.rtv, transparent);
+        res.renderer->BeginFrame();
+        rt.context->Update();
+        rt.context->Render();
+        res.renderer->EndFrame(rt.rtv);
+        res.renderer->SetViewport(width, height);
+        if (rt.overlay != vr::k_ulOverlayHandleInvalid && rt.visible) {
+            vr::Texture_t texture = {};
+            texture.handle = rt.texture;
+            texture.eType = vr::TextureType_DirectX;
+            texture.eColorSpace = vr::ColorSpace_Auto;
+            res.overlay->SetOverlayTexture(rt.overlay, &texture);
+        }
+        if (dump_frames && rt.visible) {
+            std::string safe_key = rt.key;
+            for (char& c : safe_key) {
+                if (!(isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) c = '_';
+            }
+            const std::wstring dump_path = Utf8ToWide(data_dir) + L"\\overlay-surface-" + Utf8ToWide(safe_key) + L".bmp";
+            DumpTextureBmp(res.device, res.device_context, rt.texture, rt.width, rt.height, dump_path);
+        }
+        rt.needs_render = false;
+        const double delay = rt.context->GetNextUpdateDelay();
+        rt.next_scheduled_render = std::isfinite(delay) ? res.system_interface.GetElapsedTime() + std::max(delay, 0.008) : 1e30;
+    };
+    auto sync_surfaces = [&]() {
+        std::vector<SurfaceSnapshot> snapshots;
+        std::map<std::string, bool> live_keys;
+        std::vector<vrcp::PendingTouch> touches;
+        {
+            EngineShared& shared = Shared();
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            for (const auto& item : shared.surfaces) {
+                live_keys[item.first] = true;
+                const SurfaceEntry& entry = *item.second;
+                auto found = res.surfaces.find(item.first);
+                if (found != res.surfaces.end()) {
+                    const SurfaceRuntime& existing = *found->second;
+                    if (existing.applied_meta_revision == entry.meta_revision &&
+                        existing.applied_model_revision == entry.model.revision) {
+                        continue;
+                    }
+                }
+                snapshots.push_back(MakeSurfaceSnapshot(entry));
+            }
+            touches = std::move(shared.touches);
+            shared.touches.clear();
+        }
+        for (auto it = res.surfaces.begin(); it != res.surfaces.end();) {
+            if (live_keys.find(it->first) == live_keys.end()) {
+                destroy_surface(it->first, *it->second);
+                it = res.surfaces.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const SurfaceSnapshot& snap : snapshots) {
+            std::unique_ptr<SurfaceRuntime> created;
+            SurfaceRuntime* runtime_ptr = nullptr;
+            auto found = res.surfaces.find(snap.key);
+            if (found == res.surfaces.end()) {
+                created = std::make_unique<SurfaceRuntime>();
+                created->key = snap.key;
+                runtime_ptr = created.get();
+                res.surfaces[snap.key] = std::move(created);
+            } else {
+                runtime_ptr = found->second.get();
+            }
+            SurfaceRuntime& rt = *runtime_ptr;
+            bool geometry_changed = false;
+            if (rt.width != snap.width || rt.height != snap.height) {
+                rt.width = snap.width;
+                rt.height = snap.height;
+                geometry_changed = true;
+            }
+            const bool document_changed = rt.rml != snap.rml || rt.rcss != snap.rcss;
+            if (rt.context == nullptr || document_changed) {
+                if (rt.context != nullptr) {
+                    Rml::RemoveContext(("surface:" + rt.key).c_str());
+                    rt.context = nullptr;
+                    rt.document = nullptr;
+                }
+                rt.rml = snap.rml;
+                rt.rcss = snap.rcss;
+                rt.title = snap.title;
+                if (CreateSurfaceContext(res.renderer.get(), res.device, res.device_context, res, rt, snap, trace)) {
+                    rt.applied_model_revision = snap.model_revision;
+                    geometry_changed = true;
+                }
+            } else if (rt.applied_model_revision != snap.model_revision) {
+                if (ApplySurfaceModelValues(rt, snap.model, true)) rt.needs_render = true;
+                rt.applied_model_revision = snap.model_revision;
+            }
+            if (rt.applied_meta_revision != snap.meta_revision || found == res.surfaces.end()) {
+                rt.title = snap.title;
+                rt.visible = snap.visible;
+                rt.interactive = snap.interactive;
+                rt.click_through = snap.click_through;
+                rt.input_mode = snap.input_mode;
+                rt.offset_x = snap.offset_x;
+                rt.offset_y = snap.offset_y;
+                rt.distance = snap.distance;
+                rt.scale = snap.scale;
+                rt.opacity = snap.opacity;
+                rt.applied_meta_revision = snap.meta_revision;
+                if (ensure_surface_texture(rt)) update_surface_overlay(rt);
+                rt.needs_render = true;
+            } else if (geometry_changed) {
+                if (ensure_surface_texture(rt)) update_surface_overlay(rt);
+                rt.needs_render = true;
+            }
+        }
+        for (const vrcp::PendingTouch& touch : touches) {
+            auto found = res.surfaces.find(touch.key);
+            if (found == res.surfaces.end()) continue;
+            SurfaceRuntime& rt = *found->second;
+            if (rt.context == nullptr) continue;
+            const float norm_x = std::clamp(touch.x, 0.0f, 1.0f);
+            const float norm_y = std::clamp(touch.y, 0.0f, 1.0f);
+            const int px = std::clamp(static_cast<int>(std::lround(norm_x * std::max(rt.width - 1, 1))), 0, std::max(rt.width - 1, 0));
+            const int py = std::clamp(static_cast<int>(std::lround(norm_y * std::max(rt.height - 1, 1))), 0, std::max(rt.height - 1, 0));
+            rt.context->ProcessMouseMove(px, py, 0);
+            if (touch.state == VRCP_TOUCH_DOWN) {
+                rt.context->ProcessMouseButtonDown(0, 0);
+            } else if (touch.state == VRCP_TOUCH_UP) {
+                rt.context->ProcessMouseButtonUp(0, 0);
+            }
+            EmitSurfaceEvent(rt.key, "touch", "", "", norm_x, norm_y, touch.state);
+            rt.needs_render = true;
+        }
+    };
+
+    // 8) 轮盘输入状态机
+    auto pulse_haptic = [&]() {
+        if (res.system == nullptr) return;
+        const vr::TrackedDeviceIndex_t index = res.system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand);
+        if (index != vr::k_unTrackedDeviceIndexInvalid && index < vr::k_unMaxTrackedDeviceCount) {
+            res.system->TriggerHapticPulse(index, 0, 2500);
+        }
+    };
+    auto wheel_server_sector = [&](float dx, float dy) -> int {
+        const float distance_value = std::sqrt(dx * dx + dy * dy);
+        if (distance_value < kWheelDeadzoneMeters) return -1;
+        const double degrees = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180.0 / 3.14159265358979323846;
+        int index = static_cast<int>(std::lround(degrees / 45.0));
+        index = ((index % vrcp::kWheelSectorCount) + vrcp::kWheelSectorCount) % vrcp::kWheelSectorCount;
+        return index;
+    };
     auto process_wheel_input = [&]() {
         if (!res.wheel_ready || res.input == nullptr) return;
         vr::VRActiveActionSet_t active_set = {};
@@ -899,11 +1502,8 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         const vr::EVRInputError action_error =
             res.input->GetDigitalActionData(res.wheel_action, &action_data, sizeof(action_data), vr::k_ulInvalidInputValueHandle);
         const bool held = action_error == vr::VRInputError_None && action_data.bActive && action_data.bState;
-        if (action_data.bActive != res.wheel_last_active || action_data.bState != res.wheel_last_state) {
-            res.wheel_last_active = action_data.bActive;
-            res.wheel_last_state = action_data.bState;
-            trace.Write("轮盘按键状态：active=" + std::to_string(action_data.bActive ? 1 : 0) +
-                        " state=" + std::to_string(action_data.bState ? 1 : 0));
+        if (held != res.wheel_last_state) {
+            res.wheel_last_state = held;
         }
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
         auto sample_poses = [&]() {
@@ -926,7 +1526,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             if (res.system == nullptr) return -1;
             return static_cast<int>(res.system->GetTrackedDeviceIndexForControllerRole(vr::TrackedControllerRole_LeftHand));
         };
-        // 轮盘位置/朝向跟随当前 HMD 视线：地平线锁定公告板（低头/抬头都在视野里，但不随歪头 Roll 倾斜）
         auto apply_wheel_transform = [&]() {
             const vr::TrackedDevicePose_t& hmd = poses[vr::k_unTrackedDeviceIndex_Hmd];
             if (!hmd.bPoseIsValid) return;
@@ -948,99 +1547,231 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             transform.m[2][3] = head.z + forward.z * kWheelForwardMeters + up.z * kWheelUpOffsetMeters;
             res.overlay->SetOverlayTransformAbsolute(res.wheel_overlay, vr::TrackingUniverseStanding, &transform);
         };
-
-        if (held && !res.wheel_held_prev) {
-            sample_poses();
-            Vec3f hmd_pos, hmd_right, hmd_up, hmd_forward;
-            Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
-            const bool hmd_ok = read_pose(static_cast<int>(vr::k_unTrackedDeviceIndex_Hmd), hmd_pos, hmd_right, hmd_up, hmd_forward);
-            const bool ctrl_ok = read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward);
-            if (hmd_ok && ctrl_ok) {
-                Vec3f basis_right, basis_up, basis_forward;
-                YawOnlyBasis(poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking, basis_right, basis_up, basis_forward);
-                res.wheel_ctrl_origin = ctrl_pos;
-                res.wheel_axis_right = basis_right;
-                res.wheel_axis_up = basis_up;
-                res.wheel_ctrl_press_aim_x = Dot(ctrl_forward, basis_right);
-                res.wheel_ctrl_press_aim_y = Dot(ctrl_forward, basis_up);
-                apply_wheel_transform();
-                res.wheel_sector = -1;
-                res.session.SetWheelSector(-1);
-                res.session.SetWheelCursor(0.0f, 0.0f);
-                submit_wheel_texture();
-                res.overlay->ShowOverlay(res.wheel_overlay);
-                res.wheel_visible = true;
-                trace.Write("轮盘展开");
-            } else {
-                trace.Write("轮盘未展开：手柄或头显姿态无效");
+        auto show_wheel = [&]() {
+            if (res.wheel_overlay == vr::k_ulOverlayHandleInvalid) return;
+            apply_wheel_transform();
+            res.overlay->ShowOverlay(res.wheel_overlay);
+            res.wheel_visible = true;
+            submit_wheel_texture();
+        };
+        auto hide_wheel = [&]() {
+            if (res.wheel_overlay != vr::k_ulOverlayHandleInvalid) res.overlay->HideOverlay(res.wheel_overlay);
+            res.wheel_visible = false;
+        };
+        auto sub_child_at = [&](int root_slot, int slot) -> const vrcp::WheelItemDef* {
+            return vrcp::WheelChildItem(root_slot, slot);
+        };
+        auto sub_choice_slot = [&](int root_slot, float dx, float dy) -> int {
+            const float length = std::sqrt(dx * dx + dy * dy);
+            if (length < kWheelDeadzoneMeters) return -1;
+            int best_slot = -1;
+            float best_dot = -2.0f;
+            const int count = vrcp::WheelChildSlotCount(root_slot);
+            for (int index = 0; index < count; ++index) {
+                const int slot = vrcp::WheelChildSlot(root_slot, index);
+                if (slot < 0) continue;
+                const double angle = slot * 45.0 * 3.14159265358979323846 / 180.0;
+                const float dir_x = static_cast<float>(std::cos(angle));
+                const float dir_y = static_cast<float>(std::sin(angle));
+                const float dot = (dx * dir_x + dy * dir_y) / length;
+                if (dot > best_dot) {
+                    best_dot = dot;
+                    best_slot = slot;
+                }
             }
-        } else if (held && res.wheel_visible) {
+            return best_slot;
+        };
+        const bool press_edge = held && !res.wheel_action_prev;
+        const bool release_edge = !held && res.wheel_action_prev;
+
+        if (press_edge) {
+            if (res.wheel_mode == 0) {
+                sample_poses();
+                Vec3f hmd_pos, hmd_right, hmd_up, hmd_forward;
+                Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
+                const bool hmd_ok = read_pose(static_cast<int>(vr::k_unTrackedDeviceIndex_Hmd), hmd_pos, hmd_right, hmd_up, hmd_forward);
+                const bool ctrl_ok = read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward);
+                if (hmd_ok && ctrl_ok) {
+                    Vec3f basis_right, basis_up, basis_forward;
+                    YawOnlyBasis(poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking, basis_right, basis_up, basis_forward);
+                    res.wheel_ctrl_origin = ctrl_pos;
+                    res.wheel_axis_right = basis_right;
+                    res.wheel_axis_up = basis_up;
+                    res.wheel_press_aim_x = Dot(ctrl_forward, basis_right);
+                    res.wheel_press_aim_y = Dot(ctrl_forward, basis_up);
+                    res.wheel_root_slot = -1;
+                    res.wheel_sub_slot = -1;
+                    res.wheel_sub_root_slot = -1;
+                    res.wheel_cursor_center_x = kWheelCenterPx;
+                    res.wheel_cursor_center_y = kWheelCenterPx;
+                    res.session.SetWheelSubVisible(false, -1);
+                    res.session.SetWheelRootSector(-1);
+                    res.session.SetWheelSubSector(-1);
+                    res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
+                    res.wheel_mode = 1;
+                    show_wheel();
+                    trace.Write("轮盘展开");
+                } else {
+                    trace.Write("轮盘未展开：手柄或头显姿态无效");
+                }
+            } else if (res.wheel_mode == 2) {
+                if (GetTickCount64() - res.wheel_sub_entered >= kWheelSubCooldownMs) {
+                    res.wheel_sub_confirm_down = true;
+                }
+            }
+        }
+
+        if (held && res.wheel_mode == 1) {
             sample_poses();
             Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
             int sector = -1;
-            float dx = 0.0f;
-            float dy = 0.0f;
+            float normalized_x = 0.0f;
+            float normalized_y = 0.0f;
             if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
-                const Vec3f delta = {ctrl_pos.x - res.wheel_ctrl_origin.x, ctrl_pos.y - res.wheel_ctrl_origin.y,
-                                     ctrl_pos.z - res.wheel_ctrl_origin.z};
-                dx = Dot(delta, res.wheel_axis_right);
-                dy = Dot(delta, res.wheel_axis_up);
-                float distance = std::sqrt(dx * dx + dy * dy);
-                if (distance > kWheelMaxRadiusMeters) {
-                    // 超过边界后不再增加差值：把原点（死区中心）向手柄方向拖动，保持指针贴在边界，
-                    // 这样往回移动 0.15m 即可回到死区。
-                    const float scale = kWheelMaxRadiusMeters / distance;
-                    dx *= scale;
-                    dy *= scale;
-                    res.wheel_ctrl_origin.x = ctrl_pos.x - delta.x * scale;
-                    res.wheel_ctrl_origin.y = ctrl_pos.y - delta.y * scale;
-                    res.wheel_ctrl_origin.z = ctrl_pos.z - delta.z * scale;
-                    distance = kWheelMaxRadiusMeters;
-                }
-                // 手柄旋转（指向变化）也叠加到光标：取相对按下时朝向在轮盘平面上的变化量
-                dx += (Dot(ctrl_forward, res.wheel_axis_right) - res.wheel_ctrl_press_aim_x) * kWheelAimGainMeters;
-                dy += (Dot(ctrl_forward, res.wheel_axis_up) - res.wheel_ctrl_press_aim_y) * kWheelAimGainMeters;
-                distance = std::sqrt(dx * dx + dy * dy);
-                if (distance > kWheelMaxRadiusMeters) {
-                    const float clamp_scale = kWheelMaxRadiusMeters / distance;
+                Vec3f delta = {ctrl_pos.x - res.wheel_ctrl_origin.x, ctrl_pos.y - res.wheel_ctrl_origin.y,
+                               ctrl_pos.z - res.wheel_ctrl_origin.z};
+                float dx = Dot(delta, res.wheel_axis_right);
+                float dy = Dot(delta, res.wheel_axis_up);
+                float distance_value = std::sqrt(dx * dx + dy * dy);
+                if (distance_value > kWheelMaxRadiusMeters) {
+                    const float clamp_scale = kWheelMaxRadiusMeters / distance_value;
                     dx *= clamp_scale;
                     dy *= clamp_scale;
-                    distance = kWheelMaxRadiusMeters;
+                    res.wheel_ctrl_origin.x = ctrl_pos.x - delta.x * clamp_scale;
+                    res.wheel_ctrl_origin.y = ctrl_pos.y - delta.y * clamp_scale;
+                    res.wheel_ctrl_origin.z = ctrl_pos.z - delta.z * clamp_scale;
                 }
-                if (distance >= kWheelDeadzoneMeters) {
-                    const double degrees = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180.0 / 3.14159265358979323846;
-                    int index = static_cast<int>(std::lround(degrees / 45.0));
-                    index = ((index % vrcp::kWheelSectorCount) + vrcp::kWheelSectorCount) % vrcp::kWheelSectorCount;
-                    sector = index;
+                dx += (Dot(ctrl_forward, res.wheel_axis_right) - res.wheel_press_aim_x) * kWheelAimGainMeters;
+                dy += (Dot(ctrl_forward, res.wheel_axis_up) - res.wheel_press_aim_y) * kWheelAimGainMeters;
+                const float result_distance = std::sqrt(dx * dx + dy * dy);
+                if (result_distance > kWheelMaxRadiusMeters) {
+                    const float clamp_scale = kWheelMaxRadiusMeters / result_distance;
+                    dx *= clamp_scale;
+                    dy *= clamp_scale;
                 }
+                normalized_x = dx / kWheelMaxRadiusMeters;
+                normalized_y = dy / kWheelMaxRadiusMeters;
+                sector = wheel_server_sector(dx, dy);
             }
             bool changed = false;
-            if (sector != res.wheel_sector) {
-                res.wheel_sector = sector;
-                changed |= res.session.SetWheelSector(sector);
+            res.wheel_cursor_center_x = kWheelCenterPx + normalized_x * kWheelCursorMaxRadiusPx;
+            res.wheel_cursor_center_y = kWheelCenterPx - normalized_y * kWheelCursorMaxRadiusPx;
+            changed |= res.session.SetWheelCursorPx(res.wheel_cursor_center_x - kWheelCursorHalfPx,
+                                                   res.wheel_cursor_center_y - kWheelCursorHalfPx);
+            if (sector != res.wheel_root_slot) {
+                res.wheel_root_slot = sector;
+                changed |= res.session.SetWheelRootSector(sector);
+                if (sector >= 0) pulse_haptic();
             }
-            changed |= res.session.SetWheelCursor(dx / kWheelMaxRadiusMeters, dy / kWheelMaxRadiusMeters);
             if (changed) submit_wheel_texture();
-        } else if (!held && res.wheel_held_prev && res.wheel_visible) {
-            res.overlay->HideOverlay(res.wheel_overlay);
-            res.wheel_visible = false;
-            const int sector = res.wheel_sector;
-            res.wheel_sector = -1;
-            if (sector >= 0 && sector < vrcp::kWheelSectorCount) {
-                const char* label = vrcp::WheelSectorLabel(sector);
-                const char* action = vrcp::WheelSectorAction(sector);
-                const char* arg = vrcp::WheelSectorArg(sector);
-                trace.Write("轮盘选择：" + std::string(label != nullptr ? label : "") + " → " +
-                            std::string(action != nullptr ? action : ""));
-                if (action != nullptr) vrcp::DispatchPanelAction(action, arg != nullptr ? arg : "");
-            } else {
-                trace.Write("轮盘取消（死区）");
+        }
+
+        if (res.wheel_mode == 2) {
+            // 粘滞子轮盘：无需按住按钮，手柄位置持续驱动高亮
+            sample_poses();
+            Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
+            int sub_sector = -1;
+            float normalized_x = 0.0f;
+            float normalized_y = 0.0f;
+            if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
+                Vec3f delta = {ctrl_pos.x - res.wheel_sub_origin.x, ctrl_pos.y - res.wheel_sub_origin.y,
+                               ctrl_pos.z - res.wheel_sub_origin.z};
+                float dx = Dot(delta, res.wheel_axis_right);
+                float dy = Dot(delta, res.wheel_axis_up);
+                dx += (Dot(ctrl_forward, res.wheel_axis_right) - res.wheel_sub_aim_x) * kWheelAimGainMeters;
+                dy += (Dot(ctrl_forward, res.wheel_axis_up) - res.wheel_sub_aim_y) * kWheelAimGainMeters;
+                const float result_distance = std::sqrt(dx * dx + dy * dy);
+                if (result_distance > kWheelMaxRadiusMeters) {
+                    const float clamp_scale = kWheelMaxRadiusMeters / result_distance;
+                    dx *= clamp_scale;
+                    dy *= clamp_scale;
+                }
+                normalized_x = dx / kWheelMaxRadiusMeters;
+                normalized_y = dy / kWheelMaxRadiusMeters;
+                sub_sector = sub_choice_slot(res.wheel_sub_root_slot, dx, dy);
+            }
+            bool changed = false;
+            changed |= res.session.SetWheelCursorPx(res.wheel_sub_center_x + normalized_x * kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx,
+                                                   res.wheel_sub_center_y - normalized_y * kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx);
+            if (sub_sector != res.wheel_sub_slot) {
+                res.wheel_sub_slot = sub_sector;
+                changed |= res.session.SetWheelSubSector(sub_sector);
+                if (sub_sector >= 0) pulse_haptic();
+            }
+            if (changed) submit_wheel_texture();
+        }
+
+        if (release_edge) {
+            if (res.wheel_mode == 1) {
+                const int sector = res.wheel_root_slot;
+                res.session.SetWheelRootSector(-1);
+                if (sector >= 0) {
+                    const vrcp::WheelItemDef& root = vrcp::WheelRootItems()[sector];
+                    if (root.child_count > 0 && root.children != nullptr) {
+                        sample_poses();
+                        Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
+                        if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
+                            res.wheel_sub_origin = ctrl_pos;
+                            res.wheel_sub_aim_x = Dot(ctrl_forward, res.wheel_axis_right);
+                            res.wheel_sub_aim_y = Dot(ctrl_forward, res.wheel_axis_up);
+                        } else {
+                            res.wheel_sub_origin = res.wheel_ctrl_origin;
+                            res.wheel_sub_aim_x = res.wheel_press_aim_x;
+                            res.wheel_sub_aim_y = res.wheel_press_aim_y;
+                        }
+                        res.wheel_sub_root_slot = sector;
+                        res.wheel_sub_slot = -1;
+                        res.wheel_sub_center_x = std::clamp(res.wheel_cursor_center_x, 120.0f, 392.0f);
+                        res.wheel_sub_center_y = std::clamp(res.wheel_cursor_center_y, 120.0f, 392.0f);
+                        res.session.SetWheelSubCenterPx(res.wheel_sub_center_x, res.wheel_sub_center_y);
+                        res.session.SetWheelSubVisible(true, sector);
+                        res.session.SetWheelSubSector(-1);
+                        res.session.SetWheelCursorPx(res.wheel_sub_center_x - kWheelCursorHalfPx,
+                                                     res.wheel_sub_center_y - kWheelCursorHalfPx);
+                        res.wheel_sub_entered = GetTickCount64();
+                        res.wheel_sub_confirm_down = false;
+                        res.wheel_mode = 2;
+                        pulse_haptic();
+                        submit_wheel_texture();
+                        trace.Write("进入粘滞子轮盘：" + std::string(root.label != nullptr ? root.label : ""));
+                    } else {
+                        if (root.action != nullptr && std::strcmp(root.action, "group") != 0) {
+                            trace.Write("轮盘选择：" + std::string(root.label != nullptr ? root.label : "") + " → " +
+                                        std::string(root.action));
+                            vrcp::DispatchPanelAction(root.action, root.arg != nullptr ? root.arg : "");
+                        }
+                        hide_wheel();
+                        res.wheel_mode = 0;
+                    }
+                } else {
+                    trace.Write("轮盘取消（死区）");
+                    hide_wheel();
+                    res.wheel_mode = 0;
+                }
+            } else if (res.wheel_mode == 2 && res.wheel_sub_confirm_down) {
+                res.wheel_sub_confirm_down = false;
+                if (GetTickCount64() - res.wheel_sub_entered >= kWheelSubCooldownMs) {
+                    const int slot = res.wheel_sub_slot;
+                    const vrcp::WheelItemDef* child = slot >= 0 ? sub_child_at(res.wheel_sub_root_slot, slot) : nullptr;
+                    if (child != nullptr && child->action != nullptr) {
+                        trace.Write("子轮盘选择：" + std::string(child->label != nullptr ? child->label : "") + " → " +
+                                    std::string(child->action));
+                        vrcp::DispatchPanelAction(child->action, child->arg != nullptr ? child->arg : "");
+                    } else {
+                        trace.Write("子轮盘取消（空白区）");
+                    }
+                    hide_wheel();
+                    res.session.SetWheelSubVisible(false, -1);
+                    res.wheel_sub_root_slot = -1;
+                    res.wheel_sub_slot = -1;
+                    res.wheel_mode = 0;
+                }
             }
         }
-        res.wheel_held_prev = held;
+        res.wheel_action_prev = held;
     };
 
-    // 8) 事件与渲染循环：仅在数据/交互变化或 RmlUi 需要动画更新时重绘
+    // 9) 事件与渲染循环
     bool dirty = true;
     double next_scheduled_render = 0.0;
     ULONGLONG last_hmd_check = GetTickCount64();
@@ -1059,6 +1790,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             dirty = true;
         }
         process_wheel_input();
+        sync_surfaces();
 
         vr::VREvent_t system_event = {};
         while (res.system != nullptr && res.system->PollNextEvent(&system_event, sizeof(system_event))) {
@@ -1087,6 +1819,10 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             const double delay = res.session.context()->GetNextUpdateDelay();
             next_scheduled_render = std::isfinite(delay) ? now + std::max(delay, 0.008) : 1e30;
         }
+        for (auto& item : res.surfaces) {
+            SurfaceRuntime& rt = *item.second;
+            if (rt.needs_render || now >= rt.next_scheduled_render) render_surface(rt);
+        }
         Sleep(8);
     }
 
@@ -1099,8 +1835,31 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
 
 namespace vrcp {
 
+void TouchModel() {
+    EngineShared& s = Shared();
+    HWND hwnd = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        ++s.model.revision;
+        if (s.running) hwnd = static_cast<HWND>(s.hwnd);
+    }
+    if (hwnd != nullptr) PostMessageW(hwnd, WM_APP + 0x51, 0, 0);
+}
+
 int32_t RunUiOverlay(const vrcp_config& config) {
-    return RunOverlayInternal(config);
+    const int32_t code = [&]() { return RunOverlayInternal(config); }();
+    bool init_pending = false;
+    {
+        EngineShared& shared = Shared();
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        init_pending = !shared.init_done;
+        shared.native_context = {};
+        shared.hwnd = nullptr;
+    }
+    if (init_pending) SignalInit(code == VRCP_OK ? VRCP_E_INIT : code);
+    SignalExit();
+    ClearSurfaces();
+    return code;
 }
 
 }  // namespace vrcp

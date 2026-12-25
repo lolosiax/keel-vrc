@@ -38,6 +38,7 @@ import moe.lolosia.vrcpanel.model.OutfitStateDto
 import moe.lolosia.vrcpanel.model.PresetRef
 import moe.lolosia.vrcpanel.model.SavePresetRequest
 import moe.lolosia.vrcpanel.model.TwoFactorRequest
+import moe.lolosia.vrcpanel.model.VrcPanelOscRoute
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
 import moe.lolosia.vrcpanel.port.VrcPanelPort
@@ -61,9 +62,7 @@ fun App(port: VrcPanelPort) {
     var oscPort by remember { mutableStateOf("9000") }
     var proxyHost by remember { mutableStateOf("127.0.0.1") }
     var proxyPort by remember { mutableStateOf("7890") }
-    var windowWidth by remember { mutableStateOf("1120") }
-    var windowHeight by remember { mutableStateOf("760") }
-    var displayMode by remember { mutableStateOf("window") }
+    var runtimeMode by remember { mutableStateOf("vr") }
     var overlayEnabled by remember { mutableStateOf(true) }
     var wheelEnabled by remember { mutableStateOf(true) }
     var overlayOffsetX by remember { mutableStateOf("0.0") }
@@ -72,6 +71,8 @@ fun App(port: VrcPanelPort) {
     var overlayScale by remember { mutableStateOf("1.0") }
     var overlayOpacity by remember { mutableStateOf("0.85") }
     var fontPath by remember { mutableStateOf("") }
+    var routes by remember { mutableStateOf(listOf<VrcPanelOscRoute>()) }
+    var nextRouteId by remember { mutableStateOf(1) }
     val scope = rememberCoroutineScope()
 
     fun applyForm(next: VrcPanelSettings) {
@@ -79,9 +80,7 @@ fun App(port: VrcPanelPort) {
         oscPort = next.oscPort.toString()
         proxyHost = next.proxyHost
         proxyPort = if (next.proxyPort > 0) next.proxyPort.toString() else ""
-        windowWidth = next.windowWidth.toString()
-        windowHeight = next.windowHeight.toString()
-        displayMode = next.displayMode
+        runtimeMode = next.runtimeMode
         overlayEnabled = next.overlayEnabled
         wheelEnabled = next.wheelEnabled
         overlayOffsetX = next.overlayOffsetX.toString()
@@ -90,6 +89,7 @@ fun App(port: VrcPanelPort) {
         overlayScale = next.overlayScale.toString()
         overlayOpacity = next.overlayOpacity.toString()
         fontPath = next.fontPath
+        routes = next.oscRoutes
     }
 
     suspend fun refreshState() {
@@ -169,9 +169,8 @@ fun App(port: VrcPanelPort) {
             StatusLine(
                 label = "悬浮窗口",
                 value = when {
-                    snapshot.overlayConnected && snapshot.overlayError.isNotBlank() -> "已打开：${snapshot.overlayError}"
-                    snapshot.overlayConnected && snapshot.displayMode == "openvr" -> "SteamVR 悬浮窗已连接"
-                    snapshot.overlayConnected -> "桌面预览窗口已打开（临时替代 OpenVR）"
+                    snapshot.overlayConnected && snapshot.runtimeMode == "desktop" -> "桌面调试模拟器已连接（ovr-mock）"
+                    snapshot.overlayConnected -> "SteamVR 悬浮窗已连接"
                     snapshot.overlayError.isNotBlank() -> "未连接：${snapshot.overlayError}"
                     else -> "未连接"
                 },
@@ -446,121 +445,106 @@ fun App(port: VrcPanelPort) {
         }
 
         Spacer(Modifier.height(16.dp))
-        Section("显示与 OSC 设置") {
+        Section("运行模式与悬浮窗设置") {
             Text(
-                text = "显示模式",
+                text = "运行模式",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (displayMode == "openvr") {
-                    Button(onClick = { displayMode = "openvr" }) { Text("SteamVR 悬浮窗（OpenVR）") }
+                if (runtimeMode == "vr") {
+                    Button(onClick = { runtimeMode = "vr" }) { Text("VR 模式（SteamVR）") }
                 } else {
-                    OutlinedButton(onClick = { displayMode = "openvr" }) { Text("SteamVR 悬浮窗（OpenVR）") }
+                    OutlinedButton(onClick = { runtimeMode = "vr" }) { Text("VR 模式（SteamVR）") }
                 }
-                if (displayMode == "window") {
-                    Button(onClick = { displayMode = "window" }) { Text("桌面预览窗口") }
+                if (runtimeMode == "desktop") {
+                    Button(onClick = { runtimeMode = "desktop" }) { Text("桌面调试模式（ovr-mock）") }
                 } else {
-                    OutlinedButton(onClick = { displayMode = "window" }) { Text("桌面预览窗口") }
+                    OutlinedButton(onClick = { runtimeMode = "desktop" }) { Text("桌面调试模式（ovr-mock）") }
                 }
             }
-            if (displayMode == "openvr") {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "入口在 SteamVR Dashboard → Add-ons → VRC Panel（激光指针交互，启动时不会自动弹出 Dashboard）；HMD 跟随悬浮窗可单独关闭（只读展示）。SteamVR 未启动或头显未连接时自动回退桌面预览窗口。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (runtimeMode == "desktop") {
+                    "桌面调试模式由开发用 ovr-mock-plugin 提供 mock OpenVR 运行时与预览窗口；发行 exe 不含该插件。按住 R 或 Alt 展开轮盘，移动鼠标选择，松开进入子轮盘，点按 R/Alt 确认。"
+                } else {
+                    "VR 模式使用真实 SteamVR 的 openvr_api.dll；入口在 SteamVR Dashboard → Add-ons → VRC Panel。SteamVR 未启动或头显未连接时会显示错误，不会回退桌面窗口。"
+                },
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = overlayEnabled,
+                    onCheckedChange = { overlayEnabled = it },
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = overlayEnabled,
-                        onCheckedChange = { overlayEnabled = it },
-                    )
-                    Text(
-                        text = "启用 HMD 跟随悬浮窗（视野前方只读面板）",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = wheelEnabled,
-                        onCheckedChange = { wheelEnabled = it },
-                    )
-                    Text(
-                        text = "启用左 X 径向轮盘（按住展开，移动手柄选扇区，松开执行）",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
                 Text(
-                    text = "轮盘默认绑定左 X（oculus_touch 配置）；需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 里把左 X 的静音解绑，否则会同时触发。扇区：右=静音/解除（OSC /input/Voice），右上/左上/左下=当前模型的预设 1/2/3，上=保存当前穿着，左=刷新好友，下=换装预设页，右下=好友位置页；中心死区松手取消。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = overlayOffsetX,
-                        onValueChange = { overlayOffsetX = it },
-                        label = { Text("左右偏移 X (米)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = overlayOffsetY,
-                        onValueChange = { overlayOffsetY = it },
-                        label = { Text("上下偏移 Y (米)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = overlayDistance,
-                        onValueChange = { overlayDistance = it },
-                        label = { Text("到头显距离 (米)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = overlayScale,
-                        onValueChange = { overlayScale = it },
-                        label = { Text("缩放倍率") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = overlayOpacity,
-                    onValueChange = { overlayOpacity = it },
-                    label = { Text("悬浮窗不透明度 (0.1 ~ 1.0)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    text = "启用 HMD 跟随悬浮窗（视野前方只读面板）",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = wheelEnabled,
+                    onCheckedChange = { wheelEnabled = it },
+                )
+                Text(
+                    text = "启用左 X 径向轮盘（按住展开，群组松手进入粘滞子轮盘，点按确认）",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                text = "轮盘默认绑定左 X（oculus_touch 配置）；需在 SteamVR 中把 VRChat 左 X 静音解绑。主轮盘松手在群组扇区（预设 / 换装）时保留粘滞子轮盘，移动手柄选子项，再点按左 X 确认；中心死区或空白区点击取消。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = windowWidth,
-                    onValueChange = { windowWidth = it.filter(Char::isDigit) },
-                    label = { Text("界面宽 (dp)") },
+                    value = overlayOffsetX,
+                    onValueChange = { overlayOffsetX = it },
+                    label = { Text("左右偏移 X (米)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
-                    value = windowHeight,
-                    onValueChange = { windowHeight = it.filter(Char::isDigit) },
-                    label = { Text("界面高 (dp)") },
+                    value = overlayOffsetY,
+                    onValueChange = { overlayOffsetY = it },
+                    label = { Text("上下偏移 Y (米)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = overlayDistance,
+                    onValueChange = { overlayDistance = it },
+                    label = { Text("到头显距离 (米)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = overlayScale,
+                    onValueChange = { overlayScale = it },
+                    label = { Text("缩放倍率") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = overlayOpacity,
+                onValueChange = { overlayOpacity = it },
+                label = { Text("悬浮窗不透明度 (0.1 ~ 1.0)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = fontPath,
@@ -586,6 +570,85 @@ fun App(port: VrcPanelPort) {
                     modifier = Modifier.weight(1f),
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "OSC 转发路由表（在 VRChat 主目标之外复制消息到外部进程）",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            for (route in routes) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = route.name,
+                        onValueChange = { value -> routes = routes.map { if (it.id == route.id) it.copy(name = value) else it } },
+                        label = { Text("名称") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.0f),
+                    )
+                    OutlinedTextField(
+                        value = route.addressPrefix,
+                        onValueChange = { value -> routes = routes.map { if (it.id == route.id) it.copy(addressPrefix = value) else it } },
+                        label = { Text("地址前缀（空=全部）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.3f),
+                    )
+                    OutlinedTextField(
+                        value = route.host,
+                        onValueChange = { value -> routes = routes.map { if (it.id == route.id) it.copy(host = value) else it } },
+                        label = { Text("主机") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                    OutlinedTextField(
+                        value = route.port.toString(),
+                        onValueChange = { value ->
+                            value.filter(Char::isDigit).toIntOrNull()?.let { port ->
+                                routes = routes.map { if (it.id == route.id) it.copy(port = port) else it }
+                            }
+                        },
+                        label = { Text("端口") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.7f),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val outbound = route.direction.equals("outbound", ignoreCase = true)
+                    if (outbound) {
+                        Button(onClick = {
+                            routes = routes.map { if (it.id == route.id) it.copy(direction = "outbound") else it }
+                        }) { Text("出站转发") }
+                    } else {
+                        OutlinedButton(onClick = {
+                            routes = routes.map { if (it.id == route.id) it.copy(direction = "outbound") else it }
+                        }) { Text("出站转发") }
+                    }
+                    if (!outbound) {
+                        Button(onClick = {
+                            routes = routes.map { if (it.id == route.id) it.copy(direction = "inbound") else it }
+                        }) { Text("入站转发") }
+                    } else {
+                        OutlinedButton(onClick = {
+                            routes = routes.map { if (it.id == route.id) it.copy(direction = "inbound") else it }
+                        }) { Text("入站转发") }
+                    }
+                    Checkbox(
+                        checked = route.enabled,
+                        onCheckedChange = { checked ->
+                            routes = routes.map { if (it.id == route.id) it.copy(enabled = checked) else it }
+                        },
+                    )
+                    Text("启用", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                    OutlinedButton(onClick = { routes = routes.filterNot { it.id == route.id } }) { Text("删除") }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = {
+                val id = "route-${nextRouteId}"
+                nextRouteId += 1
+                routes = routes + VrcPanelOscRoute(id = id, name = "路由 $nextRouteId")
+            }) { Text("添加 OSC 路由") }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -613,11 +676,9 @@ fun App(port: VrcPanelPort) {
                 Button(
                     onClick = {
                         val next = settings.copy(
-                            displayMode = displayMode,
+                            runtimeMode = runtimeMode,
                             overlayEnabled = overlayEnabled,
                             wheelEnabled = wheelEnabled,
-                            windowWidth = windowWidth.toIntOrNull()?.coerceIn(480, 3840) ?: 1120,
-                            windowHeight = windowHeight.toIntOrNull()?.coerceIn(360, 2560) ?: 760,
                             overlayOffsetX = overlayOffsetX.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetX,
                             overlayOffsetY = overlayOffsetY.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetY,
                             overlayDistance = overlayDistance.toDoubleOrNull()?.coerceIn(0.4, 6.0) ?: settings.overlayDistance,
@@ -628,6 +689,14 @@ fun App(port: VrcPanelPort) {
                             oscPort = oscPort.toIntOrNull()?.coerceIn(1, 65535) ?: 9000,
                             proxyHost = proxyHost.trim().ifBlank { "127.0.0.1" },
                             proxyPort = proxyPort.toIntOrNull()?.coerceIn(1, 65535) ?: 0,
+                            oscRoutes = routes.map { route ->
+                                route.copy(
+                                    name = route.name.trim(),
+                                    addressPrefix = route.addressPrefix.trim(),
+                                    host = route.host.trim().ifBlank { "127.0.0.1" },
+                                    port = route.port.coerceIn(1, 65535),
+                                )
+                            },
                         )
                         runBusy {
                             port.saveSettings(next)

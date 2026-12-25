@@ -53,7 +53,7 @@ set(RMLUI_BACKEND_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/rmlui/Backends")
 add_library(vrcp_engine SHARED
     src/vrcp_engine.cpp
     src/vrcp_panel.cpp
-    src/vrcp_ui.cpp
+    src/vrcp_surfaces.cpp
     src/vrcp_openvr.cpp
     "${RMLUI_BACKEND_DIR}/RmlUi_Platform_Win32.cpp"
     "${RMLUI_BACKEND_DIR}/RmlUi_Renderer_DX11.cpp"

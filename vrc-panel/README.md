@@ -56,11 +56,12 @@ SteamVR 悬浮面板 + 桌面配置面板：在 VR 内批量查看 VRChat 好友
 ## 使用
 
 - 启动后在桌面控制面板登录 VRChat（含两步验证），会话 Cookie 经 DPAPI 加密保存，下次启动自动恢复。
-- 显示模式（控制面板「显示与 OSC 设置」）：
-  - **SteamVR 悬浮窗（OpenVR）**：在 SteamVR Dashboard → Add-ons → VRC Panel 打开可交互面板（不自动弹出 Dashboard）；HMD 跟随悬浮窗可单独开关（偏移/距离/缩放/不透明度可调）；SteamVR 未启动或头显未连接时自动回退桌面预览窗口。
-  - **桌面预览窗口**：无 VR / 不开游戏时用同一套 RmlUi 面板调试。
+- 运行模式（控制面板「运行模式与悬浮窗设置」）：
+  - **VR 模式（SteamVR）**：只保留 OpenVR 后端；在 SteamVR Dashboard → Add-ons → VRC Panel 打开可交互面板（不自动弹出 Dashboard），HMD 跟随悬浮窗可单独开关（偏移/距离/缩放/不透明度可调）；SteamVR 未启动或头显未连接时给出错误，不再回退桌面窗口。
+  - **桌面调试模式（ovr-mock）**：无 VR 时由开发用 `ovr-mock-plugin` 提供 mock OpenVR 运行时与预览窗口（仅 `keelRun` 加载，发行 exe 不含）；运行后预览窗口显示当前悬浮窗/轮盘，按住 `R` 或 `Alt` 展开轮盘，鼠标相对移动模拟左手柄位移，松开进入粘滞子轮盘，点按 `R`/`Alt` 确认，`Esc`/右键取消。
+- 插件扩展：配置面板可编辑 **OSC 转发路由表**（`outbound` 复制到额外目标 / `inbound` 转发原始 UDP 包）；其它插件可通过 `vrc-panel-api` 的 `overlay*` 接口注册通用悬浮 surface，由 vrc-panel 统一渲染并在 `vrc-panel/overlay-event` 回传交互事件。
 - 悬浮面板分「好友位置 / 换装预设 / 保存当前穿着」三页；点击「加入」走 `vrchat://launch` 深链，失败自动降级 self-invite；「求邀」调用 requestInvite。
-- **左 X 径向轮盘（OpenVR）**：默认绑定左 X，按住时在 HMD 前方 0.62m 显示 8 向轮盘；左手柄相对按下点移动选择扇区（中心 6cm 死区无动作），松手执行、死区取消。扇区：右=静音/解除（OSC `/input/Voice` 脉冲）、右上/左上/左下=当前模型预设 1/2/3、上=保存当前穿着、左=刷新好友、下=换装预设页、右下=好友位置页。SteamVR 不支持 Overlay 拦截发给 VRChat 的按键：**需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 中解绑左 X 的静音**，否则按 X 会同时触发 VRChat 静音；VRC Panel 的绑定可在同一界面调整，或在控制面板关闭「启用左 X 径向轮盘」。
+- **左 X 粘滞子轮盘（OpenVR）**：默认绑定左 X，按住时在 HMD 前方 0.62m 显示 8 向主轮盘；左手柄相对按下点移动选择扇区（中心 6cm 死区无动作），松手执行/进入群组子轮盘。群组项（预设 / 换装）松手后主轮盘降透明度保留，子轮盘出现在松手光标位置，移动手柄即可持续高亮子项（无需按住），点按左 X 确认（约 140ms 冷却），中心/空白区点按或取消键关闭。每次高亮变化伴随手柄短震动；扇区：右=静音/解除（OSC `/input/Voice` 脉冲）、上=预设群组、左=换装群组、右=刷新、左下=好友页、下=保存当前穿着、左上/右下=预设 1/2。SteamVR 不支持 Overlay 拦截发给 VRChat 的按键：**需先在 SteamVR → 设置 → 控制器 → 管理控制器绑定 → VRChat 中解绑左 X 的静音**，否则按 X 会同时触发 VRChat 静音；或在控制面板关闭「启用左 X 径向轮盘」。
 - 使用 OSC 功能（参数回显、保存当前穿着、自动重放）前需在 VRChat 内开启 OSC（Action Menu → Options → OSC → Enabled，或启动参数 `--osc=9000:9001`）；9001 端口若被其他 OSC 工具占用会提示绑定失败（发送 9000 不受影响）。
 
 ## 已知限制

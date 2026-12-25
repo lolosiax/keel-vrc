@@ -8,9 +8,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import moe.lolosia.vrcpanel.api.VrcPanelOverlayEvent
+import moe.lolosia.vrcpanel.api.VrcPanelOverlaySurface
+import moe.lolosia.vrcpanel.api.VrcPanelOverlayViewModel
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
 import moe.lolosia.keel.api.PluginContext
@@ -45,6 +50,17 @@ import platform.windows.ShellExecuteW
 class VrcPanelPlugin : Plugin {
 
     private data class NativeAction(val action: String, val arg: String)
+    private data class SurfaceEvent(
+        val key: String,
+        val type: String,
+        val action: String,
+        val arg: String,
+        val x: Float,
+        val y: Float,
+        val state: Int,
+    )
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private var context: PluginContext? = null
     private var settings = VrcPanelSettings()
@@ -79,8 +95,6 @@ class VrcPanelPlugin : Plugin {
     @Volatile
     private var overlayError = ""
     @Volatile
-    private var activeDisplayMode = "window"
-    @Volatile
     private var sessionSaved = false
     @Volatile
     private var apiReachable = false
@@ -94,10 +108,13 @@ class VrcPanelPlugin : Plugin {
     private var page = "friends"
 
     private val nativeActions = Channel<NativeAction>(Channel.UNLIMITED)
+    private val surfaceEvents = Channel<SurfaceEvent>(Channel.UNLIMITED)
     private val uiMutex = Mutex()
     private val refreshMutex = Mutex()
     private var uiSyncJob: Job? = null
     private var actionJob: Job? = null
+    private var surfaceEventJob: Job? = null
+    private var mockRetryAttempts = 0
 
     private val service = object : VrcPanelUiApi {
 
@@ -109,7 +126,7 @@ class VrcPanelPlugin : Plugin {
             friendsOnline = friendService?.onlineCount() ?: 0,
             note = note,
             lastError = lastError.ifBlank { friendService?.lastError.orEmpty() },
-            displayMode = settings.displayMode,
+            runtimeMode = settings.runtimeMode,
             loggedIn = loggedIn,
             accountId = accountId,
             accountName = accountName,
@@ -126,9 +143,7 @@ class VrcPanelPlugin : Plugin {
         override suspend fun saveSettings(settings: VrcPanelSettings) {
             val previous = this@VrcPanelPlugin.settings
             applySettings(settings)
-            val engineChanged = previous.displayMode != settings.displayMode ||
-                previous.windowWidth != settings.windowWidth ||
-                previous.windowHeight != settings.windowHeight ||
+            val engineChanged = previous.runtimeMode != settings.runtimeMode ||
                 previous.fontPath != settings.fontPath ||
                 previous.overlayEnabled != settings.overlayEnabled ||
                 previous.wheelEnabled != settings.wheelEnabled ||
@@ -285,6 +300,7 @@ class VrcPanelPlugin : Plugin {
             host = settings.oscHost,
             port = settings.oscPort,
             listenPort = settings.oscListenPort,
+            routesProvider = { settings.oscRoutes },
             onStatusChanged = { scheduleUiSync() },
             onAvatarChanged = { avatarId -> handleAvatarChanged(avatarId) },
             onParameterChanged = { name, value -> outfitService?.onParam(name, value) },
@@ -297,14 +313,20 @@ class VrcPanelPlugin : Plugin {
         )
 
         EngineApi.setActionSink { action, arg -> nativeActions.trySend(NativeAction(action, arg)) }
+        EngineApi.setSurfaceEventSink { key, type, action, arg, x, y, state ->
+            surfaceEvents.trySend(SurfaceEvent(key, type, action, arg, x, y, state))
+        }
         actionJob = ctx.scope.launch(ctx.dispatchers.io) {
             for (item in nativeActions) handleNativeAction(item)
+        }
+        surfaceEventJob = ctx.scope.launch(ctx.dispatchers.io) {
+            for (event in surfaceEvents) dispatchSurfaceEvent(event)
         }
 
         startEngine()
         startOsc()
         ctx.scope.launch(ctx.dispatchers.io) { bootstrap() }
-        Log.info("VRC Panel 已启用（显示模式：$activeDisplayMode）")
+        Log.info("VRC Panel 已启用（运行模式：${settings.runtimeMode}）")
     }
 
     override fun onDisable() {
@@ -313,9 +335,11 @@ class VrcPanelPlugin : Plugin {
         osc?.stop()
         uiSyncJob?.cancel()
         actionJob?.cancel()
+        surfaceEventJob?.cancel()
         runCatching { engine?.stop() }
             .onFailure { Log.warn("停止原生窗口失败：${it.message}") }
         EngineApi.setActionSink(null)
+        EngineApi.setSurfaceEventSink(null)
         ctx?.ui?.unprovide("vrcpanel")
         ctx?.ui?.unregister(PAGE.id)
         Log.info("VRC Panel 已停止")
@@ -348,6 +372,112 @@ class VrcPanelPlugin : Plugin {
             address to listOf(value)
         }
         return if (service.sendBatch(entries)) "" else service.lastError.ifBlank { "OSC 发送失败" }
+    }
+
+    /** 供扩展插件经 VRC Panel 的 OSC 通道发送 VRChat 聊天框消息；空串表示成功。 */
+    @PublicApi
+    suspend fun sendChatbox(text: String, immediate: Boolean, sound: Boolean): String {
+        val service = osc ?: return "OSC 服务尚未启动"
+        val ok = service.sendMessage(
+            "/chatbox/input",
+            listOf(
+                OscService.Value.StringValue(text),
+                OscService.Value.BoolValue(immediate),
+                OscService.Value.BoolValue(sound),
+            ),
+        )
+        return if (ok) "" else service.lastError.ifBlank { "OSC 发送失败" }
+    }
+
+    /** 注册或替换一个通用悬浮 UI surface（View = RML/RCSS，后续数据走 overlaySetViewModel）。 */
+    @PublicApi
+    suspend fun overlayCreate(spec: VrcPanelOverlaySurface): String {
+        if (spec.key.isBlank()) return "surface key 不能为空"
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (!api.isRunning()) return "原生引擎未运行"
+        val inputMode = when (spec.inputMode.lowercase()) {
+            "pointer" -> 1
+            "touch" -> 2
+            "steamvr" -> 3
+            else -> 0
+        }
+        val code = api.createSurface(
+            key = spec.key,
+            title = spec.title.ifBlank { spec.key },
+            width = spec.widthPx.coerceIn(64, 4096),
+            height = spec.heightPx.coerceIn(64, 4096),
+            rml = spec.rml,
+            rcss = spec.rcss,
+            visible = spec.visible,
+            interactive = spec.interactive,
+            clickThrough = spec.clickThrough,
+            inputMode = inputMode,
+            offsetX = spec.transform.offsetX,
+            offsetY = spec.transform.offsetY,
+            distance = spec.transform.distance,
+            scale = spec.transform.scale,
+            opacity = spec.transform.opacity,
+        )
+        return if (code == 0) "" else api.lastError().ifBlank { "创建 surface 失败（code=$code）" }
+    }
+
+    /** 推送 surface 的完整 ViewModel 快照（差异更新由原生层按变量名比较）。 */
+    @PublicApi
+    suspend fun overlaySetViewModel(viewModel: VrcPanelOverlayViewModel): String {
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (viewModel.key.isBlank()) return "surface key 不能为空"
+        val rows = viewModel.rows.map {
+            EngineApi.SurfaceRow(it.key, it.title, it.meta, it.value, it.state, it.action, it.arg)
+        }
+        val ok = api.setSurfaceViewModel(
+            viewModel.key,
+            EngineApi.SurfaceViewModel(viewModel.scalars, rows),
+        )
+        return if (ok) "" else api.lastError().ifBlank { "更新 surface ViewModel 失败" }
+    }
+
+    /** 更新 surface 元数据（文档、尺寸、变换、显隐与输入策略）。 */
+    @PublicApi
+    suspend fun overlayUpdateSurface(spec: VrcPanelOverlaySurface): String {
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (spec.key.isBlank()) return "surface key 不能为空"
+        if (spec.rml.isNotBlank()) api.setSurfaceDocument(spec.key, spec.rml, spec.rcss)
+        api.resizeSurface(spec.key, spec.widthPx.coerceIn(64, 4096), spec.heightPx.coerceIn(64, 4096))
+        api.setSurfaceTransform(
+            spec.key,
+            spec.transform.offsetX,
+            spec.transform.offsetY,
+            spec.transform.distance,
+            spec.transform.scale,
+            spec.transform.opacity,
+        )
+        api.setSurfaceVisible(spec.key, spec.visible)
+        val inputMode = when (spec.inputMode.lowercase()) {
+            "pointer" -> 1
+            "touch" -> 2
+            "steamvr" -> 3
+            else -> 0
+        }
+        api.setSurfaceInput(spec.key, inputMode, spec.interactive, spec.clickThrough)
+        return ""
+    }
+
+    /** 销毁 surface；引擎停止/插件停用时也会自动清理全部 surface。 */
+    @PublicApi
+    suspend fun overlayRemove(key: String): String {
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (key.isBlank()) return "surface key 不能为空"
+        val code = api.destroySurface(key)
+        return if (code == 0 || code == -7) "" else api.lastError().ifBlank { "销毁 surface 失败（code=$code）" }
+    }
+
+    /** 触摸/指针注入：x/y 为归一化坐标（0..1），state 0=move / 1=down / 2=up。 */
+    @PublicApi
+    suspend fun overlaySimulateTouch(key: String, x: Float, y: Float, state: Int): String {
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (key.isBlank()) return "surface key 不能为空"
+        api.simulateSurfaceTouch(key, x, y, state)
+        return ""
     }
 
     private fun applyAuthOutcome(outcome: VrcApi.Outcome): String {
@@ -461,39 +591,64 @@ class VrcPanelPlugin : Plugin {
         }
         engine = api
         api.bindActions()
-        val wantsOpenVr = settings.displayMode.equals("openvr", ignoreCase = true)
-        val code = api.start(settings, dataDir, uiDir)
+        val desktopMode = settings.runtimeMode.equals("desktop", ignoreCase = true)
+        val openvrDll = if (desktopMode) resolveMockOpenVrDll() else ""
+        if (desktopMode && openvrDll.isBlank()) {
+            overlayError = "桌面调试模式需要 ovr-mock-plugin（未找到 mock openvr_api.dll）"
+            Log.warn(overlayError)
+            scheduleUiSync()
+            // ovr-mock-plugin 可能比 vrc-panel 后启用：有限次重试等待它物化 mock DLL
+            if (mockRetryAttempts < 8) {
+                mockRetryAttempts += 1
+                val ctx = context
+                if (ctx != null) {
+                    ctx.scope.launch(ctx.dispatchers.io) {
+                        delay(1000)
+                        if (!api.isRunning() && settings.runtimeMode.equals("desktop", ignoreCase = true)) {
+                            startEngine()
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val code = api.start(settings, dataDir, uiDir, openvrDll)
         if (code == 0) {
+            mockRetryAttempts = 0
             overlayError = ""
-            activeDisplayMode = if (wantsOpenVr) "openvr" else "window"
-            if (wantsOpenVr) {
-                Log.info("SteamVR 悬浮窗已启动")
+            if (desktopMode) {
+                Log.info("桌面调试模拟器悬浮窗已启动（ovr-mock）")
             } else {
-                Log.info("桌面预览窗口已启动：${settings.windowWidth}x${settings.windowHeight}")
+                Log.info("SteamVR 悬浮窗已启动")
             }
             scheduleUiSync()
             return
         }
-        val startupError = api.lastError().ifBlank { "启动原生引擎失败（code=$code）" }
-        if (wantsOpenVr) {
-            // SteamVR 未启动 / 头显未连接 / 初始化失败时回退桌面预览窗口，保证好友面板仍可用
-            Log.warn("OpenVR 悬浮窗启动失败：$startupError；回退桌面预览窗口")
-            val fallbackCode = api.start(settings.copy(displayMode = "window"), dataDir, uiDir)
-            if (fallbackCode == 0) {
-                activeDisplayMode = "window"
-                overlayError = "SteamVR 悬浮窗不可用：$startupError（已回退桌面预览窗口）"
-                Log.info("已回退到桌面预览窗口：${settings.windowWidth}x${settings.windowHeight}")
-            } else {
-                activeDisplayMode = "none"
-                overlayError = startupError
-                Log.warn("回退桌面预览窗口也失败：${api.lastError()}")
-            }
-        } else {
-            activeDisplayMode = "none"
-            overlayError = startupError
-            Log.warn("启动原生窗口失败：$overlayError")
-        }
+        overlayError = api.lastError().ifBlank { "启动 OpenVR 悬浮窗失败（code=$code）" }
+        Log.warn("启动 OpenVR 悬浮窗失败：$overlayError")
         scheduleUiSync()
+    }
+
+    /** 桌面调试模式的 mock 运行时路径：环境变量优先，其次同数据根下的 ovr-mock 插件目录。 */
+    @OptIn(ExperimentalForeignApi::class)
+    private fun resolveMockOpenVrDll(): String {
+        val fromEnv = getenv("KEEL_OVR_MOCK_DLL")?.toKString().orEmpty().trim()
+        if (fromEnv.isNotBlank() && fileExists(fromEnv)) return fromEnv
+        val trimmed = dataDir.trimEnd('\\', '/')
+        val separator = trimmed.lastIndexOfAny(charArrayOf('\\', '/'))
+        if (separator > 0) {
+            val dataRoot = trimmed.substring(0, separator)
+            val candidate = "$dataRoot\\ovr-mock\\openvr_api.dll"
+            if (fileExists(candidate)) return candidate
+        }
+        val local = "$dataDir\\..\\ovr-mock\\openvr_api.dll"
+        return if (fileExists(local)) local else ""
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun fileExists(path: String): Boolean = memScoped {
+        val attributes = platform.windows.GetFileAttributesW(path.wcstr.ptr)
+        attributes != 0xFFFFFFFFu
     }
 
     private fun startOsc() {
@@ -567,7 +722,11 @@ class VrcPanelPlugin : Plugin {
                 )
             }
             api.setNotice(buildNotice())
-            val modeLabel = if (activeDisplayMode == "openvr") "SteamVR 悬浮窗" else "桌面预览窗口"
+            val modeLabel = if (settings.runtimeMode.equals("desktop", ignoreCase = true)) {
+                "桌面调试模拟器（ovr-mock）"
+            } else {
+                "SteamVR 悬浮窗"
+            }
             api.setFooter("$modeLabel · $oscStatus · 由 vrcp_engine.dll 渲染")
             api.setLoading(loading)
             api.setInstances(rows)
@@ -594,6 +753,31 @@ class VrcPanelPlugin : Plugin {
         }
         val base = "OSC 监听 127.0.0.1:${settings.oscListenPort} · 目标 ${settings.oscHost}:${settings.oscPort}"
         return if (oscParamCount >= 0) "$base · 当前模型参数 $oscParamCount 个" else base
+    }
+
+    private suspend fun dispatchSurfaceEvent(event: SurfaceEvent) {
+        val ctx = context ?: return
+        val owner = event.key.substringBefore('.', event.key)
+        if (owner.isBlank() || owner == event.key) {
+            Log.warn("surface 事件缺少插件命名空间前缀：${event.key}")
+            return
+        }
+        val payload = json.encodeToString(
+            VrcPanelOverlayEvent(
+                type = event.type,
+                key = event.key,
+                action = event.action,
+                arg = event.arg,
+                x = event.x,
+                y = event.y,
+                state = event.state,
+            ),
+        ).encodeToByteArray()
+        runCatching {
+            ctx.server.messenger.post(
+                Message(target = owner, channel = "vrc-panel/overlay-event", payload = payload),
+            )
+        }.onFailure { Log.warn("转发 surface 事件到 $owner 失败：${it.message}") }
     }
 
     private suspend fun handleNativeAction(item: NativeAction) {
