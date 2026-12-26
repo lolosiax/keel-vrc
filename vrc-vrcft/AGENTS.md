@@ -80,7 +80,7 @@ keel-vrc/
 - PublicApi 使用：
   - `context.vrcPanelPluginOrNull` / `context.vrcPanelPlugin` 等目录查找**只能在插件 Worker 线程**调用（`onEnable` 或 `ctx.onWorker { }`）；在 IO 协程里直接调用会触发 `HostLink` 非 Worker 线程告警并走阻塞兜底。
   - 取到代理后，`currentAvatar()` 等控制面 `suspend` 方法走异步桥，可在 IO 协程中轮询；`sendOscMessages(...)` 仅保留兼容/低频，高频大量参数不要走它（CBOR 在 K/N 上对 ~30KB 载荷单次调用可达百毫秒级），改用 `ctx.server.messenger.post(Message(...))` 的原始字节通道。
-  - 轮盘扩展项：`onEnable` 后的 `refreshPanelState()` 轮询会调用 `vrc-panel.registerWheelEntry(VrcPanelWheelEntry(key="vrc-vrcft.toggle", label="面捕：开/关", action="toggle"))` 注册/更新「扩展」扇区子项；`onMessage` 处理 channel `vrc-panel/wheel-event` 的 `VrcPanelWheelEvent`，按 `toggle` 取反 `VrcftSettings.enabled`、持久化并立即 `refreshPanelState()`；`onDisable` 用独立协程调用 `unregisterWheelEntry`。
+  - 轮盘扩展项：`onEnable` 后的 `refreshPanelState()` 轮询会调用 `vrc-panel.registerWheelEntry(VrcPanelWheelEntry(key="vrc-vrcft.toggle", label="面捕：开/关", action="toggle"))` 注册/更新轮盘注册表动态项（默认不占扇区，用户在 VRC Panel 设置里勾选后才显示）；`onMessage` 处理 channel `vrc-panel/wheel-event` 的 `VrcPanelWheelEvent`，按 `toggle` 取反 `VrcftSettings.enabled`、持久化并立即 `refreshPanelState()`；`onDisable` 用独立协程调用 `unregisterWheelEntry`。
   - `vrc-panel` 未加载时返回 null（降级为“不可用”状态），不要抛异常打断插件启用。
 - 打开终端：`Message(target = "console", channel = "console", payload = "open".encodeToByteArray())`，不自带终端窗口。
 - 退出：不调用 `ExitProcess`；`onDisable` 取消轮询协程、写 stop 文件让宿主优雅退出（最多等 2.5 秒，超时强杀）并释放 OSC 接收 socket。
