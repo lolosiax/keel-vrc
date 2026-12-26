@@ -767,14 +767,24 @@ bool PickOverlayAt(HWND hwnd, int client_x, int client_y, PickHit& hit) {
     const Vec3 origin = camera.origin;
     const Vec3 direction = RayDirection(camera, scene_x, scene_y);
     std::lock_guard<std::mutex> lock(g_rt.mutex);
+    // 预览只在没有普通悬浮窗时把 Dashboard 隐式画出来（见 CompositeOverlaysToBuffer），
+    // 因此也只有这种情况下才允许命中它。
+    bool has_regular_overlay = false;
+    for (const auto& entry : g_rt.overlays) {
+        const MockOverlay& overlay = entry.second;
+        if (!overlay.visible || overlay.is_thumbnail || overlay.is_dashboard || overlay.pixels.empty()) continue;
+        has_regular_overlay = true;
+        break;
+    }
     float best_t = 1e9f;
     bool found = false;
     for (const auto& entry : g_rt.overlays) {
         const MockOverlay& overlay = entry.second;
-        if (!overlay.visible || overlay.is_thumbnail || overlay.is_dashboard || overlay.pixels.empty() ||
+        if (!overlay.visible || overlay.is_thumbnail || overlay.pixels.empty() ||
             overlay.input_method != vr::VROverlayInputMethod_Mouse) {
             continue;
         }
+        if (overlay.is_dashboard && has_regular_overlay) continue;
         OverlayPlacement placement;
         if (!ComputeOverlayPlacement(overlay, placement)) continue;
         const Vec3 normal = Normalize3(Cross3(placement.right, placement.up));
@@ -923,7 +933,6 @@ void UpdateTitle(HWND hwnd, WindowState& state) {
 }
 
 void TriggerCancel(HWND hwnd, WindowState& state) {
-    const unsigned long long now = GetTickCount64();
     const bool held = g_rt.action_state.load() || state.prev_action;
     if (held) {
         // 主轮盘按住中：先把手柄移回按下原点，再合成抬起 → 死区取消
@@ -932,16 +941,6 @@ void TriggerCancel(HWND hwnd, WindowState& state) {
         g_rt.action_state.store(false);
         state.prev_action = false;
         state.suppress_until_keys_up = true;
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return;
-    }
-    if (g_rt.wheel_visible.load()) {
-        // 粘滞子轮盘：把光标移回子轮盘圆心（空白区），再合成一次点按取消
-        g_rt.controller_dx.store(state.last_release_dx);
-        g_rt.controller_dy.store(state.last_release_dy);
-        g_rt.action_state.store(true);
-        state.prev_action = true;
-        state.cancel_release_at = now + 60;
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }
@@ -1596,6 +1595,27 @@ public:
         overlay->events.pop_front();
         memcpy(event, &next, std::min<uint32_t>(size, sizeof(next)));
         return true;
+    }
+
+    void ShowDashboard(const char* pchOverlayToShow) override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        for (auto& entry : g_rt.overlays) {
+            MockOverlay& overlay = entry.second;
+            if (!overlay.is_dashboard || overlay.is_thumbnail) continue;
+            if (pchOverlayToShow != nullptr && overlay.key != pchOverlayToShow) continue;
+            overlay.visible = true;
+            g_rt.texture_dirty.store(true);
+            return;
+        }
+    }
+
+    bool IsDashboardVisible() override {
+        std::lock_guard<std::mutex> lock(g_rt.mutex);
+        for (const auto& entry : g_rt.overlays) {
+            const MockOverlay& overlay = entry.second;
+            if (overlay.is_dashboard && !overlay.is_thumbnail && overlay.visible) return true;
+        }
+        return false;
     }
 
 private:

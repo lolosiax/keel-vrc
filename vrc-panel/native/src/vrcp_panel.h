@@ -22,11 +22,12 @@ constexpr const char* kPanelContextName = "main";
 constexpr const char* kPanelModelName = "main";
 constexpr const char* kWheelContextName = "wheel";
 constexpr const char* kWheelModelName = "wheel";
-constexpr int kWheelSize = 512;
+// 轮盘布局以 512 CSS px 设计；纹理按 kWheelPixelRatio 放大渲染，避免 VR 中放大发虚。
+constexpr int kWheelLayoutSize = 512;
+constexpr float kWheelPixelRatio = 2.5f;
+constexpr int kWheelSize = 1280;
 constexpr int kWheelSectorCount = 8;
 constexpr float kWheelCenterPx = 256.0f;
-// 根层「扩展」扇区，子项由插件经 vrcp_wheel_set_items 动态注册（最多 VRCP_WHEEL_MAX_ITEMS 项）。
-constexpr int kWheelExtensionRootSlot = 5;
 
 struct PanelRow {
     Rml::String key;
@@ -62,30 +63,30 @@ struct PanelRuntime {
     uint64_t applied_revision = 0;
 };
 
-// 轮盘项：label/action/arg 与可选子项列表（根层 8 项、子层 2~8 项）。
-struct WheelItemDef {
-    const char* label;
-    const char* action;
-    const char* arg;
-    const WheelItemDef* children;
-    int child_count;
+// 轮盘根扇区槽位（0=右，逆时针每 45° 一个）；空 id 端口表示该扇区留空。
+struct WheelSlotDef {
+    std::string id;
+    std::string label;
+    std::string description;
+    std::string icon;
+    std::string action;
+    std::string arg;
+
+    bool Present() const { return !id.empty() && !label.empty(); }
 };
 
-// 根层 8 个扇区（0=右，逆时针每 45° 一个）；子项按偶数槽位均匀分布。
-const WheelItemDef* WheelRootItems();
-int WheelRootCount();
-int WheelChildSlot(int root_slot, int child_index);
-const WheelItemDef* WheelChildItem(int root_slot, int slot);
-int WheelChildSlotCount(int root_slot);
-int WheelExtensionCount();
+const WheelSlotDef& WheelSlotAt(int index);
+int WheelSlotCount();
 
-// 径向轮盘数据模型：根层与粘滞子轮盘共用 8 个扇区槽位。
+// 径向轮盘数据模型：8 个根扇区槽位。
 struct WheelState {
     bool root_active[kWheelSectorCount] = {};
-    bool sub_active[kWheelSectorCount] = {};
+    bool root_visible[kWheelSectorCount] = {};
     Rml::String root_label[kWheelSectorCount];
-    Rml::String sub_label[kWheelSectorCount];
+    Rml::String root_desc[kWheelSectorCount];
+    Rml::String root_icon[kWheelSectorCount];
     Rml::String center_label;
+    Rml::String center_desc;
 };
 
 std::wstring Utf8ToWide(const std::string& text);
@@ -113,17 +114,12 @@ public:
     Rml::Context* context() const { return context_; }
 
     bool BootWheel(const std::string& document_text, int size, std::string& error);
-    // 同步 Shared() 里的轮盘扩展项；有变化时返回 true。
-    bool SyncWheelExtensions();
-    // 根层高亮；slot=-1 表示中心死区。
+    // 同步 Shared() 里的轮盘槽位注册表；有变化时返回 true。
+    bool SyncWheelSlots();
+    // 根层高亮；slot=-1 表示中心死区或空扇区。
     bool SetWheelRootSector(int slot);
-    // 进入/退出粘滞子轮盘；root_slot 为根层群组扇区。
-    bool SetWheelSubVisible(bool visible, int root_slot);
-    // 子轮盘高亮；slot=-1 表示未选中。
-    bool SetWheelSubSector(int slot);
-    // 光标像素位置与子轮盘圆心像素位置（均相对 512x512 纹理）。
+    // 光标像素位置（相对 512x512 纹理）。
     bool SetWheelCursorPx(float px, float py);
-    bool SetWheelSubCenterPx(float cx, float cy);
     Rml::Context* wheel_context() const { return wheel_context_; }
 
 private:
@@ -132,22 +128,16 @@ private:
     PanelRuntime runtime_;
     bool rml_ready_ = false;
 
-    uint64_t wheel_ext_revision_ = 0;
+    uint64_t wheel_slots_revision_ = 0;
     Rml::Context* wheel_context_ = nullptr;
     Rml::ElementDocument* wheel_document_ = nullptr;
     Rml::Element* wheel_cursor_ = nullptr;
     Rml::Element* wheel_root_ = nullptr;
-    Rml::Element* wheel_sub_ = nullptr;
     Rml::DataModelHandle wheel_handle_;
     WheelState wheel_;
     int wheel_root_slot_ = -1;
-    int wheel_sub_slot_ = -1;
-    int wheel_sub_root_slot_ = -1;
-    bool wheel_sub_visible_ = false;
     int wheel_cursor_x_ = -1000;
     int wheel_cursor_y_ = -1000;
-    int wheel_sub_center_x_ = 256;
-    int wheel_sub_center_y_ = 256;
 };
 
 }  // namespace vrcp

@@ -42,9 +42,7 @@ constexpr float kWheelDeadzoneMeters = 0.06f;
 constexpr float kWheelMaxRadiusMeters = 0.15f;
 constexpr float kWheelAimGainMeters = 0.16f;
 constexpr float kWheelCursorMaxRadiusPx = 120.0f;
-constexpr float kWheelSubCursorMaxRadiusPx = 88.0f;
-constexpr float kWheelCursorHalfPx = 14.0f;
-constexpr ULONGLONG kWheelSubCooldownMs = 140;
+constexpr float kWheelCursorHalfPx = 11.0f;
 constexpr const wchar_t* kWheelActionsDirName = L"openvr";
 constexpr const wchar_t* kWheelManifestName = L"vrcp_actions.json";
 constexpr const wchar_t* kWheelBindingsName = L"vrcp_bindings_oculus_touch.json";
@@ -314,9 +312,28 @@ public:
         return (static_cast<double>(counter.QuadPart) - start_) / frequency_;
     }
 
+    // 相对路径（例如图标 icons/xxx.tga）统一解析到界面资源目录，绝对路径原样透传。
+    void SetResourceRoot(const std::string& root) { resource_root_ = root; }
+
+    void JoinPath(Rml::String& translated_path, const Rml::String& document_path, const Rml::String& path) override {
+        (void)document_path;
+        if (path.empty()) {
+            translated_path.clear();
+            return;
+        }
+        const bool absolute = path[0] == '/' || path[0] == '\\' ||
+            (path.size() >= 2 && path[1] == ':');
+        if (absolute) {
+            translated_path = path;
+            return;
+        }
+        translated_path = resource_root_ + "/" + path;
+    }
+
 private:
     double frequency_ = 1.0;
     double start_ = 0.0;
+    std::string resource_root_;
 };
 
 struct OverlayWindowState {
@@ -456,6 +473,163 @@ bool ProcessOverlayEvents(vr::IVROverlay* overlay, vr::VROverlayHandle_t handle,
     return handled;
 }
 
+constexpr int32_t kWebViewMirrorFps = 12;
+constexpr int32_t kWebViewMirrorBufferTooSmall = -8;
+constexpr int32_t kWebViewMirrorUnchanged = -9;
+constexpr int kWebViewPointerMove = 0;
+constexpr int kWebViewPointerDown = 1;
+constexpr int kWebViewPointerUp = 2;
+constexpr int kWebViewPointerWheel = 3;
+constexpr int kWebViewPointerLeave = 4;
+constexpr int kWebViewButtonLeft = 1;
+constexpr int kWebViewButtonRight = 2;
+constexpr int kWebViewButtonMiddle = 4;
+
+/**
+ * 动态解析同进程 keel_webview.dll 的镜像取帧与指针注入导出。
+ *
+ * 不硬链接上游 DLL：WebView 插件未加载时面板正常回退 RmlUi；解析成功后持有模块引用，
+ * 避免 WebView 插件停用卸载 DLL 后留下悬空函数指针。
+ */
+class WebViewMirrorApi {
+public:
+    using SetEnabledFn = int32_t (*)(int32_t, int32_t);
+    using CopyFrameFn = int32_t (*)(uint64_t, uint8_t*, int32_t, int32_t*, int32_t*, uint64_t*);
+    using InputPointerFn = int32_t (*)(int32_t, float, float, int32_t, int32_t);
+
+    bool EnsureResolved() {
+        if (set_enabled_ != nullptr && copy_frame_ != nullptr && input_pointer_ != nullptr) return true;
+        HMODULE loaded = GetModuleHandleW(L"keel_webview.dll");
+        if (loaded == nullptr) return false;
+        auto set_enabled = reinterpret_cast<SetEnabledFn>(GetProcAddress(loaded, "keel_webview_mirror_set_enabled"));
+        auto copy_frame = reinterpret_cast<CopyFrameFn>(GetProcAddress(loaded, "keel_webview_mirror_copy_frame"));
+        auto input_pointer = reinterpret_cast<InputPointerFn>(GetProcAddress(loaded, "keel_webview_input_pointer"));
+        if (set_enabled == nullptr || copy_frame == nullptr || input_pointer == nullptr) return false;
+        HMODULE pinned = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(set_enabled), &pinned) ||
+            pinned == nullptr) {
+            return false;
+        }
+        module_ = pinned;
+        set_enabled_ = set_enabled;
+        copy_frame_ = copy_frame;
+        input_pointer_ = input_pointer;
+        return true;
+    }
+
+    /** 请求上游按帧率持续截屏；WebView 尚未运行、重启或长时间无新帧时重试。 */
+    void RequestEnabled(bool receiving_frames) {
+        if (!EnsureResolved()) return;
+        const ULONGLONG now = GetTickCount64();
+        const bool stale = enabled_sent_ && !receiving_frames && now - last_request_ >= 2000;
+        if (!enabled_sent_ || stale) {
+            set_enabled_(1, kWebViewMirrorFps);
+            enabled_sent_ = true;
+            last_request_ = now;
+        }
+    }
+
+    int32_t CopyFrame(uint64_t known_seq,
+                      uint8_t* dst,
+                      int32_t capacity,
+                      int32_t& width,
+                      int32_t& height,
+                      uint64_t& seq) const {
+        if (copy_frame_ == nullptr) return -2;
+        return copy_frame_(known_seq, dst, capacity, &width, &height, &seq);
+    }
+
+    bool InputPointer(int32_t action, float x, float y, int32_t button, int32_t wheel_delta) const {
+        if (input_pointer_ == nullptr) return false;
+        return input_pointer_(action, x, y, button, wheel_delta) == 0;
+    }
+
+    void Shutdown() {
+        if (set_enabled_ != nullptr && enabled_sent_) set_enabled_(0, kWebViewMirrorFps);
+        enabled_sent_ = false;
+        if (module_ != nullptr) {
+            FreeLibrary(module_);
+            module_ = nullptr;
+        }
+        set_enabled_ = nullptr;
+        copy_frame_ = nullptr;
+        input_pointer_ = nullptr;
+    }
+
+private:
+    HMODULE module_ = nullptr;
+    SetEnabledFn set_enabled_ = nullptr;
+    CopyFrameFn copy_frame_ = nullptr;
+    InputPointerFn input_pointer_ = nullptr;
+    bool enabled_sent_ = false;
+    ULONGLONG last_request_ = 0;
+};
+
+// WebView 镜像模式下的 Dashboard / HMD 输入：经 CDP 注入页面，不依赖桌面窗口焦点。
+bool ProcessWebViewEvents(vr::IVROverlay* overlay,
+                          vr::VROverlayHandle_t handle,
+                          int width,
+                          int height,
+                          WebViewMirrorApi& mirror,
+                          float& last_x,
+                          float& last_y,
+                          OverlayTrace& trace) {
+    if (overlay == nullptr) return false;
+    bool handled = false;
+    auto update_cursor = [&](const vr::VREvent_t& event) {
+        const int x = std::clamp(static_cast<int>(event.data.mouse.x), 0, std::max(width - 1, 0));
+        const int y = height - 1 - std::clamp(static_cast<int>(event.data.mouse.y), 0, std::max(height - 1, 0));
+        last_x = width > 1 ? static_cast<float>(x) / static_cast<float>(width - 1) : 0.0f;
+        last_y = height > 1 ? static_cast<float>(y) / static_cast<float>(height - 1) : 0.0f;
+    };
+    vr::VREvent_t event = {};
+    while (overlay->PollNextOverlayEvent(handle, &event, sizeof(event))) {
+        switch (event.eventType) {
+            case vr::VREvent_MouseMove: {
+                update_cursor(event);
+                mirror.InputPointer(kWebViewPointerMove, last_x, last_y, 0, 0);
+                handled = true;
+                break;
+            }
+            case vr::VREvent_MouseButtonDown:
+            case vr::VREvent_MouseButtonUp: {
+                update_cursor(event);
+                int32_t button = 0;
+                if ((event.data.mouse.button & vr::VRMouseButton_Left) != 0) button = kWebViewButtonLeft;
+                else if ((event.data.mouse.button & vr::VRMouseButton_Right) != 0) button = kWebViewButtonRight;
+                else if ((event.data.mouse.button & vr::VRMouseButton_Middle) != 0) button = kWebViewButtonMiddle;
+                if (button != 0) {
+                    mirror.InputPointer(event.eventType == vr::VREvent_MouseButtonDown ? kWebViewPointerDown : kWebViewPointerUp,
+                                        last_x, last_y, button, 0);
+                }
+                handled = true;
+                break;
+            }
+            case vr::VREvent_MouseLeave: {
+                mirror.InputPointer(kWebViewPointerLeave, last_x, last_y, 0, 0);
+                handled = true;
+                break;
+            }
+            case vr::VREvent_ScrollDiscrete:
+            case vr::VREvent_ScrollSmooth: {
+                const int32_t wheel_delta = static_cast<int32_t>(std::lround(-event.data.scroll.ydelta * 100.0f));
+                mirror.InputPointer(kWebViewPointerWheel, last_x, last_y, 0, wheel_delta);
+                handled = true;
+                break;
+            }
+            case vr::VREvent_OverlayShown:
+            case vr::VREvent_OverlayHidden: {
+                trace.Write(event.eventType == vr::VREvent_OverlayShown ? "悬浮窗显示" : "悬浮窗隐藏");
+                handled = true;
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return handled;
+}
+
 std::string InlineSurfaceStyles(const std::string& rml, const std::string& rcss) {
     if (rcss.empty()) return rml;
     std::string doc = rml;
@@ -579,27 +753,30 @@ struct OverlayResources {
     // 轮盘状态机：Idle / RootHold 主轮盘按住 / SubActive 粘滞子轮盘
     int wheel_mode = 0;
     int wheel_root_slot = -1;
-    int wheel_sub_slot = -1;
-    int wheel_sub_root_slot = -1;
     bool wheel_action_prev = false;
-    bool wheel_sub_confirm_down = false;
-    ULONGLONG wheel_sub_entered = 0;
     Vec3f wheel_ctrl_origin = {};
     Vec3f wheel_axis_right = {};
     Vec3f wheel_axis_up = {};
     float wheel_press_aim_x = 0.0f;
     float wheel_press_aim_y = 0.0f;
-    Vec3f wheel_sub_origin = {};
-    float wheel_sub_aim_x = 0.0f;
-    float wheel_sub_aim_y = 0.0f;
     float wheel_cursor_center_x = 256.0f;
     float wheel_cursor_center_y = 256.0f;
-    float wheel_sub_center_x = 256.0f;
-    float wheel_sub_center_y = 256.0f;
     bool wheel_last_state = false;
 
     std::map<std::string, std::unique_ptr<SurfaceRuntime>> surfaces;
     std::unique_ptr<RenderInterface_DX11> shared_renderer_owner;
+
+    // Dashboard / HMD 的 WebView 镜像画面（RmlUi 面板作为回退）
+    WebViewMirrorApi webview_mirror;
+    ID3D11Texture2D* webview_texture = nullptr;
+    int webview_tex_width = 0;
+    int webview_tex_height = 0;
+    std::vector<uint8_t> webview_frame;
+    uint64_t webview_seq = 0;
+    ULONGLONG webview_last_frame_tick = 0;
+    bool webview_active = false;
+    float webview_cursor_x = 0.5f;
+    float webview_cursor_y = 0.5f;
 };
 
 SurfaceSnapshot MakeSurfaceSnapshot(const vrcp::SurfaceEntry& entry) {
@@ -891,6 +1068,13 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             res.wheel_overlay = vr::k_ulOverlayHandleInvalid;
         }
         res.renderer.reset();
+        res.webview_mirror.Shutdown();
+        if (res.webview_texture != nullptr) {
+            res.webview_texture->Release();
+            res.webview_texture = nullptr;
+        }
+        res.webview_frame.clear();
+        res.webview_active = false;
         if (res.wheel_rtv != nullptr) {
             res.wheel_rtv->Release();
             res.wheel_rtv = nullptr;
@@ -1050,6 +1234,11 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     }
 
     // 4) RmlUi 面板会话
+    {
+        const std::string configured_ui = CopyField(config.ui_dir, sizeof(config.ui_dir));
+        const std::wstring resolved_ui = configured_ui.empty() ? ModuleDirectory() + L"\\ui" : Utf8ToWide(configured_ui);
+        res.system_interface.SetResourceRoot(WideToUtf8(resolved_ui));
+    }
     res.renderer = std::make_unique<RenderInterface_DX11>(res.device);
     res.renderer->SetViewport(width, height);
     if (!res.session.Boot(config, width, height, res.renderer.get(), &res.system_interface, document_text, error)) {
@@ -1218,32 +1407,124 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
     };
 
+    uint64_t webview_dump_counter = 0;
+    auto ensure_webview_texture = [&](int frame_width, int frame_height) -> bool {
+        if (res.webview_texture != nullptr && res.webview_tex_width == frame_width && res.webview_tex_height == frame_height) {
+            return true;
+        }
+        if (res.webview_texture != nullptr) {
+            res.webview_texture->Release();
+            res.webview_texture = nullptr;
+        }
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = static_cast<UINT>(frame_width);
+        desc.Height = static_cast<UINT>(frame_height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const HRESULT create_result = res.device->CreateTexture2D(&desc, nullptr, &res.webview_texture);
+        if (FAILED(create_result) || res.webview_texture == nullptr) {
+            res.webview_texture = nullptr;
+            trace.Write("创建 WebView 镜像纹理失败");
+            return false;
+        }
+        res.webview_tex_width = frame_width;
+        res.webview_tex_height = frame_height;
+        return true;
+    };
+    auto submit_webview_texture = [&](int frame_width, int frame_height) {
+        if (!ensure_webview_texture(frame_width, frame_height)) return;
+        res.device_context->UpdateSubresource(res.webview_texture, 0, nullptr, res.webview_frame.data(),
+                                              static_cast<UINT>(std::max(frame_width, 1) * 4), 0);
+        vr::Texture_t texture = {};
+        texture.handle = res.webview_texture;
+        texture.eType = vr::TextureType_DirectX;
+        texture.eColorSpace = vr::ColorSpace_Auto;
+        const vr::EVROverlayError dashboard_result = res.overlay->SetOverlayTexture(res.dashboard_main, &texture);
+        if (dashboard_result != vr::VROverlayError_None) {
+            trace.Write("SetOverlayTexture(Dashboard/WebView) 失败：" +
+                        std::string(res.overlay->GetOverlayErrorNameFromEnum(dashboard_result)));
+        }
+        if (res.hmd_overlay != vr::k_ulOverlayHandleInvalid) {
+            res.overlay->SetOverlayTexture(res.hmd_overlay, &texture);
+        }
+        if (dump_frames && (webview_dump_counter++ % 4) == 0) {
+            const std::wstring dump_path = Utf8ToWide(data_dir) + L"\\overlay-webview-preview.bmp";
+            if (DumpTextureBmp(res.device, res.device_context, res.webview_texture, frame_width, frame_height, dump_path) &&
+                webview_dump_counter == 1) {
+                trace.Write("已导出 WebView 镜像预览：overlay-webview-preview.bmp");
+            }
+        }
+    };
+    auto poll_webview = [&]() -> bool {
+        const bool was_active = res.webview_active;
+        if (config.webview_dashboard == 0) {
+            if (was_active) res.webview_active = false;
+            return was_active;
+        }
+        if (!res.webview_mirror.EnsureResolved()) {
+            if (was_active) res.webview_active = false;
+            return was_active;
+        }
+        const bool receiving_frames = res.webview_active && GetTickCount64() - res.webview_last_frame_tick < 1500;
+        res.webview_mirror.RequestEnabled(receiving_frames);
+        int32_t frame_width = 0;
+        int32_t frame_height = 0;
+        uint64_t frame_seq = 0;
+        int32_t code = kWebViewMirrorUnchanged;
+        if (res.webview_frame.empty()) {
+            code = res.webview_mirror.CopyFrame(res.webview_seq, nullptr, 0, frame_width, frame_height, frame_seq);
+            if (code == kWebViewMirrorBufferTooSmall && frame_width > 0 && frame_height > 0) {
+                res.webview_frame.resize(static_cast<size_t>(frame_width) * static_cast<size_t>(frame_height) * 4);
+            }
+        }
+        if (!res.webview_frame.empty()) {
+            const int32_t capacity = static_cast<int32_t>(std::min<size_t>(res.webview_frame.size(), 0x7FFFFFFF));
+            code = res.webview_mirror.CopyFrame(res.webview_seq, res.webview_frame.data(), capacity, frame_width, frame_height,
+                                                frame_seq);
+            if (code == kWebViewMirrorBufferTooSmall && frame_width > 0 && frame_height > 0) {
+                const int32_t required = static_cast<int32_t>(static_cast<size_t>(frame_width) * frame_height * 4);
+                res.webview_frame.resize(static_cast<size_t>(required));
+                code = res.webview_mirror.CopyFrame(res.webview_seq, res.webview_frame.data(), required, frame_width,
+                                                    frame_height, frame_seq);
+            }
+        }
+        if (code == 0 && frame_width > 0 && frame_height > 0) {
+            res.webview_seq = frame_seq;
+            submit_webview_texture(frame_width, frame_height);
+            res.webview_last_frame_tick = GetTickCount64();
+            if (!was_active) {
+                res.webview_active = true;
+                trace.Write("悬浮窗已切换到 WebView 控制面板画面");
+            }
+            return !was_active;
+        }
+        if (was_active && GetTickCount64() - res.webview_last_frame_tick > 2500) {
+            res.webview_active = false;
+            trace.Write("WebView 画面超时，回退内置面板");
+            return true;
+        }
+        return false;
+    };
+
     res.session.Sync();
     res.session.context()->Update();
     submit_texture();
 
     if (res.wheel_ready && dump_frames) {
-        res.session.SetWheelRootSector(0);
+        res.session.SetWheelRootSector(1);
         res.session.SetWheelCursorPx(kWheelCenterPx + kWheelCursorMaxRadiusPx - kWheelCursorHalfPx,
                                      kWheelCenterPx - kWheelCursorHalfPx);
         submit_wheel_texture();
         DumpTextureBmp(res.device, res.device_context, res.wheel_texture, vrcp::kWheelSize, vrcp::kWheelSize,
                        Utf8ToWide(data_dir) + L"\\overlay-wheel-root-preview.bmp");
-        res.session.SetWheelRootSector(1);
-        res.session.SetWheelSubVisible(true, 1);
-        res.session.SetWheelSubCenterPx(kWheelCenterPx, kWheelCenterPx);
-        res.session.SetWheelSubSector(0);
-        res.session.SetWheelCursorPx(kWheelCenterPx + kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx,
-                                     kWheelCenterPx - kWheelCursorHalfPx);
-        submit_wheel_texture();
-        DumpTextureBmp(res.device, res.device_context, res.wheel_texture, vrcp::kWheelSize, vrcp::kWheelSize,
-                       Utf8ToWide(data_dir) + L"\\overlay-wheel-sub-preview.bmp");
-        res.session.SetWheelSubVisible(false, -1);
         res.session.SetWheelRootSector(-1);
-        res.session.SetWheelSubSector(-1);
         res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
         submit_wheel_texture();
-        trace.Write("已导出轮盘预览：overlay-wheel-preview.bmp / root / sub");
+        trace.Write("已导出轮盘预览：overlay-wheel-preview.bmp / overlay-wheel-root-preview.bmp");
     }
 
     {
@@ -1489,6 +1770,8 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         const double degrees = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180.0 / 3.14159265358979323846;
         int index = static_cast<int>(std::lround(degrees / 45.0));
         index = ((index % vrcp::kWheelSectorCount) + vrcp::kWheelSectorCount) % vrcp::kWheelSectorCount;
+        // 空扇区留白：不参与高亮、确认与震动
+        if (!vrcp::WheelSlotAt(index).Present()) return -1;
         return index;
     };
     auto process_wheel_input = [&]() {
@@ -1558,29 +1841,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             if (res.wheel_overlay != vr::k_ulOverlayHandleInvalid) res.overlay->HideOverlay(res.wheel_overlay);
             res.wheel_visible = false;
         };
-        auto sub_child_at = [&](int root_slot, int slot) -> const vrcp::WheelItemDef* {
-            return vrcp::WheelChildItem(root_slot, slot);
-        };
-        auto sub_choice_slot = [&](int root_slot, float dx, float dy) -> int {
-            const float length = std::sqrt(dx * dx + dy * dy);
-            if (length < kWheelDeadzoneMeters) return -1;
-            int best_slot = -1;
-            float best_dot = -2.0f;
-            const int count = vrcp::WheelChildSlotCount(root_slot);
-            for (int index = 0; index < count; ++index) {
-                const int slot = vrcp::WheelChildSlot(root_slot, index);
-                if (slot < 0) continue;
-                const double angle = slot * 45.0 * 3.14159265358979323846 / 180.0;
-                const float dir_x = static_cast<float>(std::cos(angle));
-                const float dir_y = static_cast<float>(std::sin(angle));
-                const float dot = (dx * dir_x + dy * dir_y) / length;
-                if (dot > best_dot) {
-                    best_dot = dot;
-                    best_slot = slot;
-                }
-            }
-            return best_slot;
-        };
         const bool press_edge = held && !res.wheel_action_prev;
         const bool release_edge = !held && res.wheel_action_prev;
 
@@ -1600,23 +1860,15 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
                     res.wheel_press_aim_x = Dot(ctrl_forward, basis_right);
                     res.wheel_press_aim_y = Dot(ctrl_forward, basis_up);
                     res.wheel_root_slot = -1;
-                    res.wheel_sub_slot = -1;
-                    res.wheel_sub_root_slot = -1;
                     res.wheel_cursor_center_x = kWheelCenterPx;
                     res.wheel_cursor_center_y = kWheelCenterPx;
-                    res.session.SetWheelSubVisible(false, -1);
                     res.session.SetWheelRootSector(-1);
-                    res.session.SetWheelSubSector(-1);
                     res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
                     res.wheel_mode = 1;
                     show_wheel();
                     trace.Write("轮盘展开");
                 } else {
                     trace.Write("轮盘未展开：手柄或头显姿态无效");
-                }
-            } else if (res.wheel_mode == 2) {
-                if (GetTickCount64() - res.wheel_sub_entered >= kWheelSubCooldownMs) {
-                    res.wheel_sub_confirm_down = true;
                 }
             }
         }
@@ -1666,106 +1918,22 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             if (changed) submit_wheel_texture();
         }
 
-        if (res.wheel_mode == 2) {
-            // 粘滞子轮盘：无需按住按钮，手柄位置持续驱动高亮
-            sample_poses();
-            Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
-            int sub_sector = -1;
-            float normalized_x = 0.0f;
-            float normalized_y = 0.0f;
-            if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
-                Vec3f delta = {ctrl_pos.x - res.wheel_sub_origin.x, ctrl_pos.y - res.wheel_sub_origin.y,
-                               ctrl_pos.z - res.wheel_sub_origin.z};
-                float dx = Dot(delta, res.wheel_axis_right);
-                float dy = Dot(delta, res.wheel_axis_up);
-                dx += (Dot(ctrl_forward, res.wheel_axis_right) - res.wheel_sub_aim_x) * kWheelAimGainMeters;
-                dy += (Dot(ctrl_forward, res.wheel_axis_up) - res.wheel_sub_aim_y) * kWheelAimGainMeters;
-                const float result_distance = std::sqrt(dx * dx + dy * dy);
-                if (result_distance > kWheelMaxRadiusMeters) {
-                    const float clamp_scale = kWheelMaxRadiusMeters / result_distance;
-                    dx *= clamp_scale;
-                    dy *= clamp_scale;
-                }
-                normalized_x = dx / kWheelMaxRadiusMeters;
-                normalized_y = dy / kWheelMaxRadiusMeters;
-                sub_sector = sub_choice_slot(res.wheel_sub_root_slot, dx, dy);
-            }
-            bool changed = false;
-            changed |= res.session.SetWheelCursorPx(res.wheel_sub_center_x + normalized_x * kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx,
-                                                   res.wheel_sub_center_y - normalized_y * kWheelSubCursorMaxRadiusPx - kWheelCursorHalfPx);
-            if (sub_sector != res.wheel_sub_slot) {
-                res.wheel_sub_slot = sub_sector;
-                changed |= res.session.SetWheelSubSector(sub_sector);
-                if (sub_sector >= 0) pulse_haptic();
-            }
-            if (changed) submit_wheel_texture();
-        }
-
         if (release_edge) {
             if (res.wheel_mode == 1) {
                 const int sector = res.wheel_root_slot;
                 res.session.SetWheelRootSector(-1);
                 if (sector >= 0) {
-                    const vrcp::WheelItemDef& root = vrcp::WheelRootItems()[sector];
-                    if (root.child_count > 0 && root.children != nullptr) {
-                        sample_poses();
-                        Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
-                        if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
-                            res.wheel_sub_origin = ctrl_pos;
-                            res.wheel_sub_aim_x = Dot(ctrl_forward, res.wheel_axis_right);
-                            res.wheel_sub_aim_y = Dot(ctrl_forward, res.wheel_axis_up);
-                        } else {
-                            res.wheel_sub_origin = res.wheel_ctrl_origin;
-                            res.wheel_sub_aim_x = res.wheel_press_aim_x;
-                            res.wheel_sub_aim_y = res.wheel_press_aim_y;
-                        }
-                        res.wheel_sub_root_slot = sector;
-                        res.wheel_sub_slot = -1;
-                        res.wheel_sub_center_x = std::clamp(res.wheel_cursor_center_x, 120.0f, 392.0f);
-                        res.wheel_sub_center_y = std::clamp(res.wheel_cursor_center_y, 120.0f, 392.0f);
-                        res.session.SetWheelSubCenterPx(res.wheel_sub_center_x, res.wheel_sub_center_y);
-                        res.session.SetWheelSubVisible(true, sector);
-                        res.session.SetWheelSubSector(-1);
-                        res.session.SetWheelCursorPx(res.wheel_sub_center_x - kWheelCursorHalfPx,
-                                                     res.wheel_sub_center_y - kWheelCursorHalfPx);
-                        res.wheel_sub_entered = GetTickCount64();
-                        res.wheel_sub_confirm_down = false;
-                        res.wheel_mode = 2;
-                        pulse_haptic();
-                        submit_wheel_texture();
-                        trace.Write("进入粘滞子轮盘：" + std::string(root.label != nullptr ? root.label : ""));
-                    } else {
-                        if (root.action != nullptr && std::strcmp(root.action, "group") != 0) {
-                            trace.Write("轮盘选择：" + std::string(root.label != nullptr ? root.label : "") + " → " +
-                                        std::string(root.action));
-                            vrcp::DispatchPanelAction(root.action, root.arg != nullptr ? root.arg : "");
-                        }
-                        hide_wheel();
-                        res.wheel_mode = 0;
+                    const vrcp::WheelSlotDef& slot = vrcp::WheelSlotAt(sector);
+                    if (slot.Present() && !slot.action.empty()) {
+                        trace.Write("轮盘选择：" + slot.label + " → " + slot.action +
+                                    (slot.arg.empty() ? "" : "(" + slot.arg + ")"));
+                        vrcp::DispatchPanelAction(slot.action, slot.arg);
                     }
                 } else {
-                    trace.Write("轮盘取消（死区）");
-                    hide_wheel();
-                    res.wheel_mode = 0;
+                    trace.Write("轮盘取消（死区或空扇区）");
                 }
-            } else if (res.wheel_mode == 2 && res.wheel_sub_confirm_down) {
-                res.wheel_sub_confirm_down = false;
-                if (GetTickCount64() - res.wheel_sub_entered >= kWheelSubCooldownMs) {
-                    const int slot = res.wheel_sub_slot;
-                    const vrcp::WheelItemDef* child = slot >= 0 ? sub_child_at(res.wheel_sub_root_slot, slot) : nullptr;
-                    if (child != nullptr && child->action != nullptr) {
-                        trace.Write("子轮盘选择：" + std::string(child->label != nullptr ? child->label : "") + " → " +
-                                    std::string(child->action));
-                        vrcp::DispatchPanelAction(child->action, child->arg != nullptr ? child->arg : "");
-                    } else {
-                        trace.Write("子轮盘取消（空白区）");
-                    }
-                    hide_wheel();
-                    res.session.SetWheelSubVisible(false, -1);
-                    res.wheel_sub_root_slot = -1;
-                    res.wheel_sub_slot = -1;
-                    res.wheel_mode = 0;
-                }
+                hide_wheel();
+                res.wheel_mode = 0;
             }
         }
         res.wheel_action_prev = held;
@@ -1783,13 +1951,20 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
         if (!res.window_state.running) break;
 
+        const bool webview_changed = poll_webview();
+        if (webview_changed && !res.webview_active) dirty = true;
         if (res.session.Sync()) dirty = true;
-        if (res.session.SyncWheelExtensions()) {
+        if (res.session.SyncWheelSlots()) {
             if (res.wheel_visible) submit_wheel_texture();
-            trace.Write("轮盘扩展项已更新：" + std::to_string(vrcp::WheelExtensionCount()) + " 项");
+            trace.Write("轮盘槽位已更新");
         }
-        if (ProcessOverlayEvents(res.overlay, res.dashboard_main, res.session.context(), width, height, trace)) dirty = true;
-        if (res.hmd_overlay != vr::k_ulOverlayHandleInvalid &&
+        if (res.webview_active) {
+            ProcessWebViewEvents(res.overlay, res.dashboard_main, width, height, res.webview_mirror, res.webview_cursor_x,
+                                 res.webview_cursor_y, trace);
+        } else if (ProcessOverlayEvents(res.overlay, res.dashboard_main, res.session.context(), width, height, trace)) {
+            dirty = true;
+        }
+        if (!res.webview_active && res.hmd_overlay != vr::k_ulOverlayHandleInvalid &&
             ProcessOverlayEvents(res.overlay, res.hmd_overlay, res.session.context(), width, height, trace)) {
             dirty = true;
         }
@@ -1805,6 +1980,22 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
         if (!res.window_state.running) break;
 
+        {
+            bool show_dashboard = false;
+            {
+                EngineShared& shared = Shared();
+                std::lock_guard<std::mutex> lock(shared.mutex);
+                if (shared.show_dashboard_requested) {
+                    shared.show_dashboard_requested = false;
+                    show_dashboard = true;
+                }
+            }
+            if (show_dashboard) {
+                res.overlay->ShowDashboard(kDashboardKey);
+                trace.Write("已请求显示 SteamVR Dashboard 主面板");
+            }
+        }
+
         const ULONGLONG now_tick = GetTickCount64();
         if (now_tick - last_hmd_check >= 1000) {
             last_hmd_check = now_tick;
@@ -1816,7 +2007,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         }
 
         const double now = res.system_interface.GetElapsedTime();
-        if (dirty || now >= next_scheduled_render) {
+        if (!res.webview_active && (dirty || now >= next_scheduled_render)) {
             res.session.context()->Update();
             submit_texture();
             dirty = false;

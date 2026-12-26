@@ -9,6 +9,7 @@ import moe.lolosia.vrcpanel.model.SavePresetRequest
 import moe.lolosia.vrcpanel.model.TwoFactorRequest
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 import moe.lolosia.vrcpanel.port.VrcPanelPort
 
 /** 浏览器开发模式下的内存实现，不触碰原生层。 */
@@ -86,4 +87,15 @@ class MockVrcPanelPort : VrcPanelPort {
     override suspend fun savePreset(request: SavePresetRequest): String? = null
 
     override suspend fun openConsole(): String? = null
+
+    override suspend fun wheelRegistry(): VrcPanelWheelRegistry = VrcPanelWheelRegistry(
+        items = listOf(
+            VrcPanelWheelRegistry.Item("vrc-panel.mute", "静音", "切换麦克风", "mute", true),
+            VrcPanelWheelRegistry.Item("vrc-panel.main-menu", "主菜单", "打开 VR 主菜单", "main-menu", true),
+            VrcPanelWheelRegistry.Item("vrc-panel.social", "社交", "好友与在线位置", "social", true),
+            VrcPanelWheelRegistry.Item("vrc-translate.open", "实时翻译", "语音翻译设置", "translate", true),
+            VrcPanelWheelRegistry.Item("vrc-vrcft.open", "面捕设置", "VRCFT 面捕控制", "face", true),
+            VrcPanelWheelRegistry.Item("vrc-panel.outfit", "服装设置", "模型换装预设", "outfit", true),
+        ),
+    )
 }

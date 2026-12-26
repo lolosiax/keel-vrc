@@ -9,11 +9,11 @@ import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryExW
 import vrcp.VRCP_SCALAR_STRING
-import vrcp.VRCP_WHEEL_MAX_ITEMS
+import vrcp.VRCP_WHEEL_SLOT_COUNT
 import vrcp.vrcp_config
 import vrcp.vrcp_instance_row
 import vrcp.vrcp_surface_desc
-import vrcp.vrcp_wheel_item
+import vrcp.vrcp_wheel_slot
 
 @Volatile
 private var actionSink: ((String, String) -> Unit)? = null
@@ -72,10 +72,13 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         val rows: List<SurfaceRow>,
     )
 
-    data class WheelItem(
-        val label: String,
-        val action: String,
-        val arg: String,
+    data class WheelSlot(
+        val id: String = "",
+        val label: String = "",
+        val description: String = "",
+        val icon: String = "",
+        val action: String = "",
+        val arg: String = "",
     )
 
     private val startFn: CPointer<CFunction<(CPointer<vrcp_config>?) -> Int>>? =
@@ -135,8 +138,10 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "vrcp_surface_set_input")?.reinterpret()
     private val surfaceSimulateTouchFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Int) -> Int>>? =
         GetProcAddress(module, "vrcp_surface_simulate_touch")?.reinterpret()
-    private val wheelSetItemsFn: CPointer<CFunction<(CPointer<vrcp_wheel_item>?, Int) -> Int>>? =
-        GetProcAddress(module, "vrcp_wheel_set_items")?.reinterpret()
+    private val wheelSetSlotsFn: CPointer<CFunction<(CPointer<vrcp_wheel_slot>?, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_wheel_set_slots")?.reinterpret()
+    private val showDashboardFn: CPointer<CFunction<() -> Int>>? =
+        GetProcAddress(module, "vrcp_engine_show_dashboard")?.reinterpret()
 
     fun start(settings: VrcPanelSettings, dataDir: String, uiDir: String, openvrDll: String): Int =
         withConfig(settings, dataDir, uiDir, openvrDll) { config ->
@@ -277,21 +282,26 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         surfaceSimulateTouchFn?.invoke(key.cstr.ptr, x, y, state)
     }
 
-    fun setWheelItems(items: List<WheelItem>) = memScoped {
-        if (items.isEmpty()) {
-            wheelSetItemsFn?.invoke(null, 0)
+    fun setWheelSlots(slots: List<WheelSlot>) = memScoped {
+        val limited = slots.take(VRCP_WHEEL_SLOT_COUNT)
+        if (limited.isEmpty()) {
+            wheelSetSlotsFn?.invoke(null, 0)
             return@memScoped
         }
-        val limited = items.take(VRCP_WHEEL_MAX_ITEMS)
-        val array = allocArray<vrcp_wheel_item>(limited.size)
+        val array = allocArray<vrcp_wheel_slot>(limited.size)
         limited.forEachIndexed { index, item ->
             val row = array[index]
+            writeText(row.id, 64, item.id)
             writeText(row.label, 64, item.label)
+            writeText(row.description, 128, item.description)
+            writeText(row.icon, 260, item.icon)
             writeText(row.action, 64, item.action)
             writeText(row.arg, 128, item.arg)
         }
-        wheelSetItemsFn?.invoke(array, limited.size)
+        wheelSetSlotsFn?.invoke(array, limited.size)
     }
+
+    fun showDashboard(): Int = showDashboardFn?.invoke() ?: -1
 
     fun close() {
         actionSink = null
@@ -313,6 +323,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         writeText(config.font_path, 520, settings.fontPath)
         config.overlay_enabled = if (settings.overlayEnabled) 1 else 0
         config.wheel_enabled = if (settings.wheelEnabled) 1 else 0
+        config.webview_dashboard = if (settings.dashboardView.equals("native", ignoreCase = true)) 0 else 1
         config.overlay_offset_x = settings.overlayOffsetX
         config.overlay_offset_y = settings.overlayOffsetY
         config.overlay_distance = settings.overlayDistance
@@ -345,7 +356,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
                 api.setSurfaceEventCallbackFn == null || api.surfaceCreateFn == null || api.surfaceDestroyFn == null ||
                 api.surfaceViewModelBeginFn == null || api.surfaceViewModelScalarFn == null ||
                 api.surfaceViewModelRowBeginFn == null || api.surfaceViewModelRowFieldFn == null ||
-                api.surfaceViewModelEndFn == null || api.wheelSetItemsFn == null
+                api.surfaceViewModelEndFn == null || api.wheelSetSlotsFn == null || api.showDashboardFn == null
             ) {
                 FreeLibrary(module)
                 return@memScoped null

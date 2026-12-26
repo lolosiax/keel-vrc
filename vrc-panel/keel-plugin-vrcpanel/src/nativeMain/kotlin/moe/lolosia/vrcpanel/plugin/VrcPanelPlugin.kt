@@ -14,7 +14,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import moe.lolosia.vrcpanel.api.VrcPanelAccountState
 import moe.lolosia.vrcpanel.api.VrcPanelAvatarInfo
 import moe.lolosia.vrcpanel.api.VrcPanelOnlineFriends
@@ -44,9 +46,11 @@ import moe.lolosia.vrcpanel.model.SavePresetRequest
 import moe.lolosia.vrcpanel.model.TwoFactorRequest
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 import platform.posix.getenv
 import platform.windows.SW_SHOWNORMAL
 import platform.windows.ShellExecuteW
+import vrcp.VRCP_WHEEL_SLOT_COUNT
 
 /**
  * VRC Panel 的 keel 入口：
@@ -58,6 +62,16 @@ import platform.windows.ShellExecuteW
 class VrcPanelPlugin : Plugin {
 
     private data class NativeAction(val action: String, val arg: String)
+    private data class WheelRegistryItem(
+        val id: String,
+        val label: String,
+        val description: String,
+        val icon: String,
+        val action: String,
+        val arg: String,
+        val defaultVisible: Boolean,
+        val order: Int,
+    )
     private data class SurfaceEvent(
         val key: String,
         val type: String,
@@ -168,6 +182,7 @@ class VrcPanelPlugin : Plugin {
                 previous.fontPath != settings.fontPath ||
                 previous.overlayEnabled != settings.overlayEnabled ||
                 previous.wheelEnabled != settings.wheelEnabled ||
+                previous.dashboardView != settings.dashboardView ||
                 previous.overlayOffsetX != settings.overlayOffsetX ||
                 previous.overlayOffsetY != settings.overlayOffsetY ||
                 previous.overlayDistance != settings.overlayDistance ||
@@ -176,6 +191,8 @@ class VrcPanelPlugin : Plugin {
             if (engineChanged) {
                 engine?.stop()
                 startEngine()
+            } else {
+                scheduleWheelItemsPush()
             }
             val oscChanged = previous.oscHost != settings.oscHost ||
                 previous.oscPort != settings.oscPort ||
@@ -281,6 +298,20 @@ class VrcPanelPlugin : Plugin {
                 )
                 ""
             }.getOrElse { it.message ?: "打开终端失败" }
+        }
+
+        override suspend fun wheelRegistry(): VrcPanelWheelRegistry = wheelMutex.withLock {
+            VrcPanelWheelRegistry(
+                items = registryItemsLocked().map { item ->
+                    VrcPanelWheelRegistry.Item(
+                        id = item.id,
+                        label = item.label,
+                        description = item.description,
+                        icon = item.icon,
+                        defaultVisible = item.defaultVisible,
+                    )
+                },
+            )
         }
     }
 
@@ -447,6 +478,9 @@ class VrcPanelPlugin : Plugin {
                 label = label,
                 action = clipUtf8(entry.action.trim().ifBlank { "invoke" }, 60),
                 arg = clipUtf8(entry.arg.trim(), 120),
+                description = clipUtf8(entry.description.trim(), 120),
+                icon = clipUtf8(entry.icon.trim(), 120),
+                order = entry.order,
             )
             wheelEntries.remove(key)
             wheelEntries[key] = normalized
@@ -720,11 +754,109 @@ class VrcPanelPlugin : Plugin {
         }
     }
 
-    private fun pushWheelItemsLocked() {
-        val items = wheelEntries.values.map { entry ->
-            EngineApi.WheelItem(label = entry.label, action = WHEEL_ENTRY_ACTION, arg = entry.key)
+    /** 轮盘注册表：内置项 + 下游插件注册项；排序稳定（内置按预设顺序，动态按 order 与 key）。 */
+    private fun registryItemsLocked(): List<WheelRegistryItem> {
+        val builtins = listOf(
+            WheelRegistryItem(
+                id = "vrc-panel.mute",
+                label = "静音",
+                description = "切换麦克风",
+                icon = "bi-mic-mute",
+                action = "toggle-mute",
+                arg = "",
+                defaultVisible = true,
+                order = 0,
+            ),
+            WheelRegistryItem(
+                id = "vrc-panel.main-menu",
+                label = "主菜单",
+                description = "打开 VR 主菜单",
+                icon = "bi-grid",
+                action = "open-main-menu",
+                arg = "",
+                defaultVisible = true,
+                order = 1,
+            ),
+            WheelRegistryItem(
+                id = "vrc-panel.social",
+                label = "社交",
+                description = "好友与在线位置",
+                icon = "bi-people",
+                action = "open-route",
+                arg = "vrc-panel/main?tab=friends",
+                defaultVisible = true,
+                order = 2,
+            ),
+            WheelRegistryItem(
+                id = "vrc-translate.open",
+                label = "实时翻译",
+                description = "语音翻译设置",
+                icon = "bi-translate",
+                action = "open-route",
+                arg = "vrc-translate/main",
+                defaultVisible = true,
+                order = 3,
+            ),
+            WheelRegistryItem(
+                id = "vrc-vrcft.open",
+                label = "面捕设置",
+                description = "VRCFT 面捕控制",
+                icon = "bi-emoji-smile",
+                action = "open-route",
+                arg = "vrc-vrcft/main",
+                defaultVisible = true,
+                order = 4,
+            ),
+            WheelRegistryItem(
+                id = "vrc-panel.outfit",
+                label = "服装设置",
+                description = "模型换装预设",
+                icon = "bi-bag",
+                action = "open-route",
+                arg = "vrc-panel/main?tab=outfits",
+                defaultVisible = true,
+                order = 5,
+            ),
+        )
+        val dynamic = wheelEntries.values
+            .sortedWith(compareBy<VrcPanelWheelEntry>({ it.order }, { it.key }))
+            .map { entry ->
+                WheelRegistryItem(
+                    id = entry.key,
+                    label = entry.label,
+                    description = entry.description,
+                    icon = entry.icon.ifBlank { "bi-grid" },
+                    action = WHEEL_ENTRY_ACTION,
+                    arg = entry.key,
+                    defaultVisible = false,
+                    order = entry.order,
+                )
+            }
+        return builtins + dynamic
+    }
+
+    /** 按用户排布（空列表 = 默认可见项自动排布）生成 8 个根扇区槽位。 */
+    private fun buildWheelSlotsLocked(): List<EngineApi.WheelSlot> {
+        val registry = registryItemsLocked().associateBy { it.id }
+        val defaultItems = registry.values.filter { it.defaultVisible }.sortedBy { it.order }
+        val configured = settings.wheelLayout.mapNotNull { registry[it] }
+        val chosen = (configured.ifEmpty { defaultItems }).distinctBy { it.id }.take(VRCP_WHEEL_SLOT_COUNT)
+        val slots = MutableList(VRCP_WHEEL_SLOT_COUNT) { EngineApi.WheelSlot() }
+        chosen.forEachIndexed { index, item ->
+            slots[index] = EngineApi.WheelSlot(
+                id = item.id,
+                label = item.label,
+                description = item.description,
+                icon = settings.wheelIcons[item.id]?.trim().orEmpty().ifBlank { item.icon },
+                action = item.action,
+                arg = item.arg,
+            )
         }
-        engine?.setWheelItems(items)
+        return slots
+    }
+
+    private fun pushWheelItemsLocked() {
+        engine?.setWheelSlots(buildWheelSlotsLocked())
     }
 
     private suspend fun pushWheelItems() {
@@ -1052,6 +1184,8 @@ class VrcPanelPlugin : Plugin {
             "request-invite" -> handleRequestInvite(item.arg)
             "show-friends" -> switchPage("friends")
             "show-outfits" -> switchPage("outfits")
+            "open-main-menu" -> openMainMenu()
+            "open-route" -> openWheelRoute(item.arg)
             "save-preset" -> {
                 savePresetNow("")
             }
@@ -1095,6 +1229,52 @@ class VrcPanelPlugin : Plugin {
             )
         }.onFailure { Log.warn("转发轮盘事件到 $owner 失败：${it.message}") }
         Log.info("轮盘扩展项：${entry.label} → $owner")
+    }
+
+    /** 轮盘「主菜单」：切回 VRC Panel 主页面并让 SteamVR Dashboard 打开世界内主面板。 */
+    private fun openMainMenu() {
+        navigateWebView("vrc-panel", "main")
+        showDashboard()
+    }
+
+    /** 轮盘路由项：`pluginId/pageId?tab=xxx`；切页 + 可选锚点 + 打开 Dashboard 主面板。 */
+    private fun openWheelRoute(target: String) {
+        val path = target.substringBefore('?').trim().trim('/')
+        val query = target.substringAfter('?', "")
+        val pluginId = path.substringBefore('/', "")
+        val pageId = path.substringAfter('/', "")
+        if (pluginId.isNotBlank() && pageId.isNotBlank()) navigateWebView(pluginId, pageId)
+        val tab = query.split('&')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("tab=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotBlank() }
+        if (pluginId == "vrc-panel" && tab != null) switchPage(tab)
+        showDashboard()
+    }
+
+    private fun showDashboard() {
+        val api = engine ?: return
+        val code = api.showDashboard()
+        if (code != 0) {
+            Log.warn("请求显示 SteamVR 主面板失败：${api.lastError().ifBlank { "code=$code" }}")
+        }
+    }
+
+    /** 经 Messenger 驱动 keel-plugin-webview 壳切到指定页面（不重载 iframe）。 */
+    private fun navigateWebView(pluginId: String, pageId: String) {
+        val ctx = context ?: return
+        val payload = buildJsonObject {
+            put("type", "navigate")
+            put("pluginId", pluginId)
+            put("pageId", pageId)
+            put("params", "")
+        }.toString().encodeToByteArray()
+        ctx.scope.launch(ctx.dispatchers.io) {
+            runCatching {
+                ctx.server.messenger.post(Message(target = WEBVIEW_ID, channel = WEBVIEW_COMMAND_CHANNEL, payload = payload))
+            }.onFailure { Log.warn("通知 WebView 切换页面失败：${it.message}") }
+        }
     }
 
     private fun switchPage(target: String) {
@@ -1310,6 +1490,8 @@ class VrcPanelPlugin : Plugin {
         const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
         private const val WHEEL_ENTRY_ACTION = "wheel-entry"
         private const val WHEEL_EXTENSION_LIMIT = 8
+        private const val WEBVIEW_ID = "webview"
+        private const val WEBVIEW_COMMAND_CHANNEL = "webview.command"
         private const val PROFILE_REFRESH_INTERVAL_MS = 30_000L
 
         val PAGE = UiPage(

@@ -75,11 +75,12 @@ std::string ArgValue(int argc, char** argv, const char* name, const char* fallba
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
     const std::string ui_dir = ArgValue(argc, argv, "--ui", "F:/Develop/Kotlin/vrc-panel/native/ui");
+    const std::string data_dir = ArgValue(argc, argv, "--data", "vrc-panel/native/build/demo-data");
     const int auto_close_ms = std::atoi(ArgValue(argc, argv, "--auto-close", "0").c_str());
 
     vrcp_config config = {};
     const std::string openvr_dll = ArgValue(argc, argv, "--openvr-dll", "");
-    std::snprintf(config.data_dir, sizeof(config.data_dir), "%s", "F:/Develop/Kotlin/keel-vrc/vrc-panel/native/build/demo-data");
+    std::snprintf(config.data_dir, sizeof(config.data_dir), "%s", data_dir.c_str());
     std::snprintf(config.openvr_dll, sizeof(config.openvr_dll), "%s", openvr_dll.c_str());
     std::snprintf(config.ui_dir, sizeof(config.ui_dir), "%s", ui_dir.c_str());
     config.overlay_enabled = 1;

@@ -2,231 +2,236 @@ body {
 	margin: 0;
 	padding: 0;
 	font-family: vrcpanel-ui;
-	color: #eaf9ff;
+	color: #2d1b3a;
 	background-color: transparent;
 }
 
+/* 布局按 512 逻辑尺寸设计后整体乘 2.5，直接写 1280 纹理的物理 px，避免 dp 缩放在装饰器/圆角上的偏差。 */
 .wheel {
 	position: relative;
-	width: 512px;
-	height: 512px;
+	width: 1280px;
+	height: 1280px;
+}
+
+/* 薰衣草 / 冰蓝 / 柔粉柔光外环 */
+.halo {
+	position: absolute;
+	left: 0px;
+	top: 0px;
+	width: 1280px;
+	height: 1280px;
+	border-radius: 640px;
+	decorator: radial-gradient(circle farthest-side at center, rgba(205, 184, 255, 150), rgba(143, 182, 255, 80) 58%, rgba(255, 199, 234, 60) 76%, rgba(255, 255, 255, 0));
+}
+
+/* 玻璃底盘 */
+.plate {
+	position: absolute;
+	left: 110px;
+	top: 110px;
+	width: 1060px;
+	height: 1060px;
+	border-radius: 530px;
+	border-width: 5px;
+	border-color: rgba(255, 255, 255, 180);
+	decorator: radial-gradient(circle farthest-side at 38% 30%, rgba(255, 255, 255, 190), rgba(241, 231, 250, 130) 56%, rgba(227, 214, 240, 84));
+}
+
+.orbit {
+	position: absolute;
+	border-width: 2.5px;
+	border-color: rgba(164, 128, 171, 60);
+}
+
+/* 圆角取各自边长的一半（RmlUi 圆角超过半边长会画出错位圆弧） */
+.orbit-outer {
+	left: 185px;
+	top: 185px;
+	width: 910px;
+	height: 910px;
+	border-radius: 455px;
+}
+
+.orbit-inner {
+	left: 245px;
+	top: 245px;
+	width: 790px;
+	height: 790px;
+	border-radius: 395px;
+	border-color: rgba(255, 255, 255, 130);
 }
 
 .root-wheel {
 	position: absolute;
 	left: 0px;
 	top: 0px;
-	width: 512px;
-	height: 512px;
+	width: 1280px;
+	height: 1280px;
 }
 
-.sub-wheel {
-	position: absolute;
-	left: 0px;
-	top: 0px;
-	width: 512px;
-	height: 512px;
-	display: none;
-}
-
-.ring {
-	position: absolute;
-	left: 58px;
-	top: 58px;
-	width: 390px;
-	height: 390px;
-	border-radius: 195px;
-	border-width: 3px;
-	border-color: rgba(96, 196, 214, 102);
-	background-color: rgba(9, 20, 28, 158);
-}
-
-.sub-ring {
-	position: absolute;
-	left: 126px;
-	top: 126px;
-	width: 260px;
-	height: 260px;
-	border-radius: 130px;
-	border-width: 3px;
-	border-color: rgba(100, 255, 240, 190);
-	background-color: rgba(9, 20, 28, 200);
-}
-
+/* 中心玻璃 hub */
 .center {
 	position: absolute;
-	left: 186px;
-	top: 186px;
-	width: 134px;
-	height: 134px;
-	border-radius: 67px;
-	border-width: 3px;
-	border-color: rgba(122, 222, 238, 140);
-	background-color: #0e2430;
+	left: 465px;
+	top: 465px;
+	width: 350px;
+	height: 350px;
+	border-radius: 175px;
+	border-width: 5px;
+	border-color: rgba(255, 255, 255, 235);
+	decorator: radial-gradient(circle farthest-side at 36% 28%, rgba(255, 255, 255, 245), rgba(246, 238, 253, 232) 56%, rgba(230, 217, 246, 218));
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+}
+
+.center-eyebrow {
+	font-size: 23px;
+	line-height: 30px;
+	color: #a480ab;
+}
+
+.center-label {
+	font-size: 50px;
+	line-height: 65px;
+	color: #2d1b3a;
+	text-align: center;
+}
+
+.center-desc {
+	font-size: 28px;
+	line-height: 38px;
+	color: #7d6a88;
+	text-align: center;
+}
+
+/* 光标：白色柔光环，中心透明，压在卡片图标上时仍能看清图标；DOM 在 hub 之前，停在中心时被 hub 遮住 */
+.cursor {
+	position: absolute;
+	left: 612px;
+	top: 612px;
+	width: 55px;
+	height: 55px;
+	border-radius: 28px;
+	border-width: 5px;
+	border-color: #ffffff;
+	background-color: rgba(205, 184, 255, 40);
+}
+
+/* 扇区玻璃卡片 */
+.sector {
+	position: absolute;
+	width: 380px;
+	height: 145px;
+	border-radius: 73px;
+	border-width: 5px;
+	border-color: rgba(255, 255, 255, 175);
+	background-color: rgba(255, 249, 253, 202);
+}
+
+/* 选中态：薰衣草 → 冰蓝 → 柔粉渐变 + 白色高亮描边与外发光 */
+.sector-active {
+	position: absolute;
+	left: -5px;
+	top: -5px;
+	width: 380px;
+	height: 145px;
+	border-radius: 73px;
+	border-width: 5px;
+	border-color: #ffffff;
+	decorator: linear-gradient(135deg, #cdb8ff, #8fb6ff 54%, #ffc7ea);
+}
+
+.sector-icon-wrap {
+	position: absolute;
+	left: 30px;
+	top: 28px;
+	width: 85px;
+	height: 85px;
+	border-radius: 43px;
+	border-width: 2.5px;
+	border-color: rgba(255, 255, 255, 200);
+	background-color: rgba(255, 255, 255, 150);
 	display: flex;
 	align-items: center;
 	justify-content: center;
 }
 
-.center-label {
-	text-align: center;
-	font-size: 22px;
-	color: #a9dbe8;
+.sector-icon {
+	width: 55px;
+	height: 55px;
 }
 
-.cursor {
+.sector-text {
 	position: absolute;
-	left: 242px;
-	top: 242px;
-	width: 22px;
-	height: 22px;
-	border-radius: 11px;
-	border-width: 3px;
-	border-color: #ffffff;
-	background-color: rgba(255, 221, 87, 235);
-}
-
-.sector {
-	position: absolute;
-	width: 148px;
-	height: 52px;
-	border-radius: 26px;
-	border-width: 2px;
-	border-color: rgba(110, 200, 220, 115);
-	background-color: rgba(14, 32, 44, 220);
-}
-
-.glow {
-	position: absolute;
-	left: 0px;
-	top: 0px;
-	width: 144px;
-	height: 48px;
-	border-radius: 24px;
-	background-color: #1fa295;
-	border-width: 2px;
-	border-color: #64fff0;
+	left: 135px;
+	top: 20px;
+	width: 225px;
+	height: 105px;
+	overflow: hidden;
 }
 
 .sector-label {
-	position: absolute;
-	left: 0px;
-	top: 0px;
-	width: 144px;
-	height: 48px;
-	line-height: 48px;
-	text-align: center;
-	font-size: 23px;
-	color: #eaf9ff;
+	display: block;
+	width: 225px;
+	height: 58px;
+	font-size: 45px;
+	line-height: 58px;
+	color: #2d1b3a;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.sector-desc {
+	display: block;
+	width: 225px;
+	height: 35px;
+	font-size: 25px;
+	line-height: 35px;
+	color: #7d6a88;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .pos-0 {
-	left: 347px;
-	top: 230px;
+	left: 865px;
+	top: 568px;
 }
 
 .pos-1 {
-	left: 299px;
-	top: 114px;
+	left: 748px;
+	top: 278px;
 }
 
 .pos-2 {
-	left: 182px;
-	top: 66px;
+	left: 450px;
+	top: 155px;
 }
 
 .pos-3 {
-	left: 65px;
-	top: 114px;
+	left: 153px;
+	top: 278px;
 }
 
 .pos-4 {
-	left: 17px;
-	top: 230px;
+	left: 35px;
+	top: 568px;
 }
 
 .pos-5 {
-	left: 65px;
-	top: 346px;
+	left: 153px;
+	top: 858px;
 }
 
 .pos-6 {
-	left: 182px;
-	top: 394px;
+	left: 450px;
+	top: 980px;
 }
 
 .pos-7 {
-	left: 299px;
-	top: 346px;
-}
-
-.sub-sector {
-	position: absolute;
-	width: 112px;
-	height: 42px;
-	border-radius: 21px;
-	border-width: 2px;
-	border-color: rgba(100, 255, 240, 150);
-	background-color: rgba(14, 32, 44, 235);
-}
-
-.sub-glow {
-	width: 108px;
-	height: 38px;
-	border-radius: 19px;
-	background-color: #23968f;
-	border-width: 2px;
-	border-color: #8afff2;
-}
-
-.sub-sector-label {
-	position: absolute;
-	left: 0px;
-	top: 0px;
-	width: 108px;
-	height: 38px;
-	line-height: 38px;
-	text-align: center;
-	font-size: 18px;
-	color: #eaf9ff;
-}
-
-.sub-pos-0 {
-	left: 324px;
-	top: 235px;
-}
-
-.sub-pos-1 {
-	left: 283px;
-	top: 157px;
-}
-
-.sub-pos-2 {
-	left: 200px;
-	top: 126px;
-}
-
-.sub-pos-3 {
-	left: 117px;
-	top: 157px;
-}
-
-.sub-pos-4 {
-	left: 76px;
-	top: 235px;
-}
-
-.sub-pos-5 {
-	left: 117px;
-	top: 313px;
-}
-
-.sub-pos-6 {
-	left: 200px;
-	top: 344px;
-}
-
-.sub-pos-7 {
-	left: 283px;
-	top: 313px;
+	left: 748px;
+	top: 858px;
 }

@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
  * 持久化在 `config/plugins/vrc-panel.yaml` 的全部设置。
  *
  * @property runtimeMode 运行模式：`vr` 使用真实 SteamVR 的 openvr_api.dll；`desktop` 使用 ovr-mock-plugin 的 mock 运行时
- * @property overlayEnabled OpenVR 模式下是否显示 HMD 跟随悬浮窗（Dashboard 入口始终创建且可交互）
+ * @property overlayEnabled 是否显示旧版 HMD 跟随只读悬浮窗；默认关闭，主菜单改用 SteamVR Dashboard 世界内窗口
  * @property fontPath 自定义字体文件路径；留空自动查找系统 CJK 字体
  * @property oscHost VRChat OSC 目标地址（VRChat 默认监听 9000）
  * @property oscPort VRChat OSC 输入端口
@@ -20,13 +20,19 @@ import kotlinx.serialization.Serializable
  * @property overlayScale 悬浮窗缩放倍率（1.0 = 基准尺寸）
  * @property overlayOpacity 悬浮窗整体不透明度（0.1 ~ 1.0）
  * @property wheelEnabled OpenVR 模式下启用左 X 径向轮盘（需先在 SteamVR 中把 VRChat 的左 X 静音解绑）
+ * @property dashboardView VR 悬浮窗画面来源：`webview`（默认）显示 Keel WebView 控制面板画面，`native` 使用内置 RmlUi 面板
+ * @property wheelLayout 轮盘扇区里的注册表项 id 顺序（0=右，逆时针）；空列表表示按默认可见项自动排布
+ * @property wheelIcons 按注册表项 id 覆盖图标：内置图标名（如 `mute` / `bi-mic-mute`）或 32 位 TGA 绝对路径
  * @property oscRoutes OSC 转发路由表
  */
 @Serializable
 data class VrcPanelSettings(
     val runtimeMode: String = "vr",
-    val overlayEnabled: Boolean = true,
+    val overlayEnabled: Boolean = false,
     val wheelEnabled: Boolean = true,
+    val dashboardView: String = "webview",
+    val wheelLayout: List<String> = emptyList(),
+    val wheelIcons: Map<String, String> = emptyMap(),
     val fontPath: String = "",
     val oscHost: String = "127.0.0.1",
     val oscPort: Int = 9000,

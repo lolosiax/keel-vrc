@@ -43,8 +43,9 @@ typedef struct vrcp_config {
     char openvr_dll[520];        /* 手动指定 openvr_api.dll；留空自动从 SteamVR 目录查找 */
     char ui_dir[520];            /* panel.rml / panel.rcss 所在目录（UTF-8） */
     char font_path[520];         /* 指定字体文件；留空自动查找系统 CJK 字体 */
-    int32_t overlay_enabled;     /* 非 0 表示启用 HMD 跟随悬浮窗 */
+    int32_t overlay_enabled;     /* 非 0 表示启用旧版 HMD 跟随只读悬浮窗（默认关闭） */
     int32_t wheel_enabled;       /* 非 0 启用左 X 径向轮盘（需在 SteamVR 中解绑 VRChat 的左 X 静音） */
+    int32_t webview_dashboard;   /* 非 0 时 Dashboard / HMD 悬浮窗显示 Keel WebView 镜像画面，不可用时回退 RmlUi 面板 */
     double overlay_offset_x;     /* HMD 坐标系左右偏移（米） */
     double overlay_offset_y;     /* HMD 坐标系上下偏移（米） */
     double overlay_distance;     /* 到头显距离（米） */
@@ -75,6 +76,9 @@ typedef struct vrcp_native_overlay_context {
 } vrcp_native_overlay_context;
 
 VRCP_ENGINE_API int32_t vrcp_engine_get_native_context(vrcp_native_overlay_context* out);
+
+/* 让 SteamVR Dashboard 打开 VRC Panel 主面板（世界内 active 窗口，复用 SteamVR 激光指针）；任意线程可调。 */
+VRCP_ENGINE_API int32_t vrcp_engine_show_dashboard(void);
 
 /* ------------------------------------------------------------------------- */
 /* 主面板 UI 数据模型（任意线程可调，内部排队到渲染线程应用）                    */
@@ -178,19 +182,22 @@ VRCP_ENGINE_API int32_t vrcp_surface_simulate_touch(const char* key, float x, fl
 VRCP_ENGINE_API int32_t vrcp_haptic_pulse(int32_t hand, double duration_seconds);
 
 /* ------------------------------------------------------------------------- */
-/* 轮盘扩展项：显示在根层「扩展」扇区的粘滞子轮盘中（最多 8 项）                 */
+/* 轮盘槽位注册表：8 个根扇区（0=右，逆时针每 45° 一个；空项表示该扇区留空）   */
 /* ------------------------------------------------------------------------- */
 
-#define VRCP_WHEEL_MAX_ITEMS 8
+#define VRCP_WHEEL_SLOT_COUNT 8
 
-typedef struct vrcp_wheel_item {
-    char label[64];    /* 扇区显示文本（UTF-8） */
-    char action[64];   /* 选中时经 action 回调回传的动作名 */
-    char arg[128];     /* 动作参数，可为空 */
-} vrcp_wheel_item;
+typedef struct vrcp_wheel_slot {
+    char id[64];           /* 注册表项 id；空串表示该扇区留空（不显示、不可选、不触发高亮与震动） */
+    char label[64];        /* 扇区主标签（UTF-8） */
+    char description[128]; /* 扇区描述文本（UTF-8） */
+    char icon[260];        /* 图标名（ui/icons/<icon>.tga）或 32 位 TGA 绝对路径；空串不显示图标 */
+    char action[64];       /* 选中时经 action 回调回传的动作名；空串时回退 id */
+    char arg[128];         /* 动作参数，可为空 */
+} vrcp_wheel_slot;
 
-/* 替换全部扩展项（按 2/4/8 项均匀分布）；count = 0 清空。 */
-VRCP_ENGINE_API int32_t vrcp_wheel_set_items(const vrcp_wheel_item* items, int32_t count);
+/* 按扇区槽位索引替换全部 8 项；count < 8 时余下槽位留空，count 超过 8 截断。 */
+VRCP_ENGINE_API int32_t vrcp_wheel_set_slots(const vrcp_wheel_slot* slots, int32_t count);
 
 #ifdef __cplusplus
 }

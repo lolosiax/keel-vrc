@@ -52,6 +52,17 @@ void ClearSurfaces() {
     ++s.surfaces_revision;
 }
 
+void RequestShowDashboard() {
+    EngineShared& s = Shared();
+    HWND hwnd = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.show_dashboard_requested = true;
+        if (s.running) hwnd = static_cast<HWND>(s.hwnd);
+    }
+    if (hwnd != nullptr) PostMessageW(hwnd, WM_APP + 0x52, 0, 0);
+}
+
 }  // namespace vrcp
 
 namespace {
@@ -164,6 +175,19 @@ int32_t vrcp_engine_is_running(void) {
     return s.running ? 1 : 0;
 }
 
+int32_t vrcp_engine_show_dashboard(void) {
+    vrcp::EngineShared& s = vrcp::Shared();
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.running) {
+            s.last_error = "引擎未运行";
+            return VRCP_E_NOT_RUNNING;
+        }
+    }
+    vrcp::RequestShowDashboard();
+    return VRCP_OK;
+}
+
 const char* vrcp_engine_last_error(void) {
     thread_local std::string buffer;
     vrcp::EngineShared& s = vrcp::Shared();
@@ -256,24 +280,24 @@ int32_t vrcp_ui_set_action_callback(vrcp_ui_action_callback callback, void* user
     return VRCP_OK;
 }
 
-int32_t vrcp_wheel_set_items(const vrcp_wheel_item* items, int32_t count) {
+int32_t vrcp_wheel_set_slots(const vrcp_wheel_slot* slots, int32_t count) {
     vrcp::EngineShared& s = vrcp::Shared();
-    std::vector<vrcp::WheelExtensionItem> next;
-    if (items != nullptr && count > 0) {
-        const int32_t limit = count > VRCP_WHEEL_MAX_ITEMS ? VRCP_WHEEL_MAX_ITEMS : count;
-        next.reserve(static_cast<size_t>(limit));
+    vrcp::WheelSlotModel next[VRCP_WHEEL_SLOT_COUNT] = {};
+    if (slots != nullptr && count > 0) {
+        const int32_t limit = count > VRCP_WHEEL_SLOT_COUNT ? VRCP_WHEEL_SLOT_COUNT : count;
         for (int32_t i = 0; i < limit; ++i) {
-            vrcp::WheelExtensionItem item;
-            item.label = vrcp::CopyField(items[i].label, sizeof(items[i].label));
-            item.action = vrcp::CopyField(items[i].action, sizeof(items[i].action));
-            item.arg = vrcp::CopyField(items[i].arg, sizeof(items[i].arg));
-            next.push_back(std::move(item));
+            next[i].id = vrcp::CopyField(slots[i].id, sizeof(slots[i].id));
+            next[i].label = vrcp::CopyField(slots[i].label, sizeof(slots[i].label));
+            next[i].description = vrcp::CopyField(slots[i].description, sizeof(slots[i].description));
+            next[i].icon = vrcp::CopyField(slots[i].icon, sizeof(slots[i].icon));
+            next[i].action = vrcp::CopyField(slots[i].action, sizeof(slots[i].action));
+            next[i].arg = vrcp::CopyField(slots[i].arg, sizeof(slots[i].arg));
         }
     }
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        s.wheel_items = std::move(next);
-        ++s.wheel_items_revision;
+        for (int i = 0; i < VRCP_WHEEL_SLOT_COUNT; ++i) s.wheel_slots[i] = std::move(next[i]);
+        ++s.wheel_slots_revision;
     }
     return VRCP_OK;
 }

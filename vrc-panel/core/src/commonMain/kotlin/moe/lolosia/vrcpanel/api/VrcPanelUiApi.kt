@@ -8,6 +8,7 @@ import moe.lolosia.vrcpanel.model.SavePresetRequest
 import moe.lolosia.vrcpanel.model.TwoFactorRequest
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 
 /**
  * VRC Panel 页面的 UI API 契约。
@@ -50,4 +51,7 @@ interface VrcPanelUiApi {
 
     /** 请求打开 keel 控制台；空串表示成功。 */
     suspend fun openConsole(): String
+
+    /** 当前轮盘注册表（内置项 + 下游插件注册项），供设置面板排布与勾选。 */
+    suspend fun wheelRegistry(): VrcPanelWheelRegistry
 }

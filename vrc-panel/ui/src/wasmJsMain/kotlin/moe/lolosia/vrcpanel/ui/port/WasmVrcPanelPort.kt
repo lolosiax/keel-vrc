@@ -8,6 +8,7 @@ import moe.lolosia.vrcpanel.model.SavePresetRequest
 import moe.lolosia.vrcpanel.model.TwoFactorRequest
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 import moe.lolosia.vrcpanel.port.VrcPanelPort
 
 /** 经 keel-ui 生成的代理访问插件侧服务。 */
@@ -43,6 +44,8 @@ class WasmVrcPanelPort(private val api: VrcPanelUiApi) : VrcPanelPort {
         runCall { api.savePreset(request) }
 
     override suspend fun openConsole(): String? = runCall { api.openConsole() }
+
+    override suspend fun wheelRegistry(): VrcPanelWheelRegistry = api.wheelRegistry()
 
     private suspend fun runCall(block: suspend () -> String): String? =
         runCatching { block() }

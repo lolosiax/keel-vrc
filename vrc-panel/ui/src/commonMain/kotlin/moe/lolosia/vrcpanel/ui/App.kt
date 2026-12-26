@@ -41,6 +41,7 @@ import moe.lolosia.vrcpanel.model.TwoFactorRequest
 import moe.lolosia.vrcpanel.model.VrcPanelOscRoute
 import moe.lolosia.vrcpanel.model.VrcPanelSettings
 import moe.lolosia.vrcpanel.model.VrcPanelSnapshot
+import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 import moe.lolosia.vrcpanel.port.VrcPanelPort
 
 /** 桌面控制面板：登录与 2FA、运行状态、显示/OSC 设置与打开终端。 */
@@ -63,8 +64,12 @@ fun App(port: VrcPanelPort) {
     var proxyHost by remember { mutableStateOf("127.0.0.1") }
     var proxyPort by remember { mutableStateOf("7890") }
     var runtimeMode by remember { mutableStateOf("vr") }
-    var overlayEnabled by remember { mutableStateOf(true) }
+    var overlayEnabled by remember { mutableStateOf(false) }
     var wheelEnabled by remember { mutableStateOf(true) }
+    var dashboardView by remember { mutableStateOf("webview") }
+    var wheelLayout by remember { mutableStateOf(listOf<String>()) }
+    var wheelIcons by remember { mutableStateOf(mapOf<String, String>()) }
+    var wheelRegistry by remember { mutableStateOf(listOf<VrcPanelWheelRegistry.Item>()) }
     var overlayOffsetX by remember { mutableStateOf("0.0") }
     var overlayOffsetY by remember { mutableStateOf("-0.29") }
     var overlayDistance by remember { mutableStateOf("1.35") }
@@ -83,6 +88,9 @@ fun App(port: VrcPanelPort) {
         runtimeMode = next.runtimeMode
         overlayEnabled = next.overlayEnabled
         wheelEnabled = next.wheelEnabled
+        dashboardView = next.dashboardView
+        wheelLayout = next.wheelLayout
+        wheelIcons = next.wheelIcons
         overlayOffsetX = next.overlayOffsetX.toString()
         overlayOffsetY = next.overlayOffsetY.toString()
         overlayDistance = next.overlayDistance.toString()
@@ -106,6 +114,8 @@ fun App(port: VrcPanelPort) {
                 settings = it
                 applyForm(it)
             }
+        runCatching { port.wheelRegistry() }
+            .onSuccess { wheelRegistry = it.items }
         while (true) {
             refreshState()
             delay(1000)
@@ -474,6 +484,31 @@ fun App(port: VrcPanelPort) {
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "VR 悬浮窗画面",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (dashboardView != "native") {
+                    Button(onClick = { dashboardView = "webview" }) { Text("Keel WebView 控制面板（推荐）") }
+                } else {
+                    OutlinedButton(onClick = { dashboardView = "webview" }) { Text("Keel WebView 控制面板（推荐）") }
+                }
+                if (dashboardView == "native") {
+                    Button(onClick = { dashboardView = "native" }) { Text("内置 RmlUi 面板") }
+                } else {
+                    OutlinedButton(onClick = { dashboardView = "native" }) { Text("内置 RmlUi 面板") }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "默认把 Keel WebView 的实时画面画进 SteamVR 的 VRC Panel 悬浮窗，所有插件的开关与配置都能在 VR 里用激光指针直接操作；WebView 未启动或不可用时自动回退内置 RmlUi 面板。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -481,7 +516,7 @@ fun App(port: VrcPanelPort) {
                     onCheckedChange = { overlayEnabled = it },
                 )
                 Text(
-                    text = "启用 HMD 跟随悬浮窗（视野前方只读面板）",
+                    text = "启用旧版 HMD 跟随只读悬浮窗（默认关闭，主菜单已改为 SteamVR 世界内窗口）",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -493,13 +528,117 @@ fun App(port: VrcPanelPort) {
                     onCheckedChange = { wheelEnabled = it },
                 )
                 Text(
-                    text = "启用左 X 径向轮盘（按住展开，群组松手进入粘滞子轮盘，点按确认）",
+                    text = "启用左 X 径向轮盘（按住展开，移动手柄选择，松开确认）",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             Text(
-                text = "轮盘默认绑定左 X（oculus_touch 配置）；需在 SteamVR 中把 VRChat 左 X 静音解绑。主轮盘松手在群组扇区（预设 / 换装）时保留粘滞子轮盘，移动手柄选子项，再点按左 X 确认；中心死区或空白区点击取消。",
+                text = "轮盘默认绑定左 X（oculus_touch 配置）；需在 SteamVR 中把 VRChat 左 X 静音解绑。轮盘「主菜单」用 SteamVR 激光指针在世界内打开主面板，空扇区留白不响应。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "轮盘扇区排布与图标（最多 8 个，0=右，逆时针每 45° 一个）",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            val effectiveLayout = if (wheelLayout.isNotEmpty()) {
+                wheelLayout
+            } else {
+                wheelRegistry.filter { it.defaultVisible }.map { it.id }
+            }
+            val selectedItems = effectiveLayout.mapNotNull { id -> wheelRegistry.find { it.id == id } }
+            val displayItems = selectedItems + wheelRegistry.filter { it.id !in effectiveLayout }
+            if (wheelRegistry.isEmpty()) {
+                Text(
+                    text = "尚未读取到轮盘注册表（插件初始化后刷新）。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            displayItems.forEach { item ->
+                val index = effectiveLayout.indexOf(item.id)
+                val selected = index >= 0
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Checkbox(
+                            checked = selected,
+                            onCheckedChange = { checked ->
+                                wheelLayout = if (checked) {
+                                    (effectiveLayout + item.id).distinct().take(8)
+                                } else {
+                                    effectiveLayout.filterNot { it == item.id }
+                                }
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selected) "扇区 ${index + 1} · ${item.label}" else item.label,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (item.description.isNotBlank()) {
+                                Text(
+                                    text = item.description,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (selected) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (index > 0) {
+                                        val next = effectiveLayout.toMutableList()
+                                        val moved = next.removeAt(index)
+                                        next.add(index - 1, moved)
+                                        wheelLayout = next
+                                    }
+                                },
+                                enabled = index > 0,
+                            ) { Text("上移") }
+                            OutlinedButton(
+                                onClick = {
+                                    if (index < effectiveLayout.lastIndex) {
+                                        val next = effectiveLayout.toMutableList()
+                                        val moved = next.removeAt(index)
+                                        next.add(index + 1, moved)
+                                        wheelLayout = next
+                                    }
+                                },
+                                enabled = index < effectiveLayout.lastIndex,
+                            ) { Text("下移") }
+                        }
+                    }
+                    if (selected) {
+                        OutlinedTextField(
+                            value = wheelIcons[item.id].orEmpty(),
+                            onValueChange = { value ->
+                                wheelIcons = if (value.isBlank()) wheelIcons - item.id else wheelIcons + (item.id to value)
+                            },
+                            label = { Text("图标（默认 ${item.icon}；可填 bootstrap-icon 名或 32 位 TGA 路径）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(start = 40.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { wheelLayout = emptyList() }) { Text("恢复默认排布") }
+                OutlinedButton(onClick = {
+                    wheelLayout = emptyList()
+                    wheelIcons = emptyMap()
+                }) { Text("恢复默认图标") }
+            }
+            Text(
+                text = "排布为空时按默认可见项自动排入空位；下游插件注册项默认不显示，勾选后才会占位。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -679,6 +818,9 @@ fun App(port: VrcPanelPort) {
                             runtimeMode = runtimeMode,
                             overlayEnabled = overlayEnabled,
                             wheelEnabled = wheelEnabled,
+                            dashboardView = if (dashboardView == "native") "native" else "webview",
+                            wheelLayout = wheelLayout.distinct().take(8),
+                            wheelIcons = wheelIcons.mapValues { it.value.trim() }.filterValues { it.isNotBlank() },
                             overlayOffsetX = overlayOffsetX.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetX,
                             overlayOffsetY = overlayOffsetY.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetY,
                             overlayDistance = overlayDistance.toDoubleOrNull()?.coerceIn(0.4, 6.0) ?: settings.overlayDistance,
