@@ -5,14 +5,19 @@ import kotlinx.cinterop.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import moe.lolosia.vrcpanel.api.VrcPanelAccountState
+import moe.lolosia.vrcpanel.api.VrcPanelAvatarInfo
+import moe.lolosia.vrcpanel.api.VrcPanelOnlineFriends
 import moe.lolosia.vrcpanel.api.VrcPanelOverlayEvent
 import moe.lolosia.vrcpanel.api.VrcPanelOverlaySurface
 import moe.lolosia.vrcpanel.api.VrcPanelOverlayViewModel
@@ -29,6 +34,9 @@ import moe.lolosia.vrcpanel.api.VrcPanelOscKind
 import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
 import moe.lolosia.vrcpanel.api.VrcPanelUiApi
 import moe.lolosia.vrcpanel.api.VrcPanelUiDispatcher
+import moe.lolosia.vrcpanel.api.VrcPanelUserProfile
+import moe.lolosia.vrcpanel.api.VrcPanelWheelEntry
+import moe.lolosia.vrcpanel.api.VrcPanelWheelEvent
 import moe.lolosia.vrcpanel.model.LoginRequest
 import moe.lolosia.vrcpanel.model.OutfitStateDto
 import moe.lolosia.vrcpanel.model.PresetRef
@@ -105,15 +113,26 @@ class VrcPanelPlugin : Plugin {
     @Volatile
     private var currentAvatarId = ""
     @Volatile
+    private var apiAvatarId = ""
+    @Volatile
+    private var avatarSource = ""
+    @Volatile
+    private var userProfile = VrcPanelUserProfile()
+    @Volatile
+    private var profileErrorNoted = false
+    @Volatile
     private var page = "friends"
 
     private val nativeActions = Channel<NativeAction>(Channel.UNLIMITED)
     private val surfaceEvents = Channel<SurfaceEvent>(Channel.UNLIMITED)
     private val uiMutex = Mutex()
     private val refreshMutex = Mutex()
+    private val wheelMutex = Mutex()
+    private val wheelEntries = LinkedHashMap<String, VrcPanelWheelEntry>()
     private var uiSyncJob: Job? = null
     private var actionJob: Job? = null
     private var surfaceEventJob: Job? = null
+    private var profileJob: Job? = null
     private var mockRetryAttempts = 0
     private var oscRelayChannel: Channel<ByteArray>? = null
     private var oscRelayJob: Job? = null
@@ -222,6 +241,12 @@ class VrcPanelPlugin : Plugin {
             lastError = ""
             noticeText = ""
             oscParamCount = -1
+            profileJob?.cancel()
+            profileJob = null
+            userProfile = VrcPanelUserProfile()
+            apiAvatarId = ""
+            avatarSource = ""
+            profileErrorNoted = false
             currentAvatarId = ""
             scheduleUiSync()
             return ""
@@ -340,6 +365,8 @@ class VrcPanelPlugin : Plugin {
         uiSyncJob?.cancel()
         actionJob?.cancel()
         surfaceEventJob?.cancel()
+        profileJob?.cancel()
+        profileJob = null
         runCatching { engine?.stop() }
             .onFailure { Log.warn("停止原生窗口失败：${it.message}") }
         EngineApi.setActionSink(null)
@@ -356,9 +383,92 @@ class VrcPanelPlugin : Plugin {
         return ByteArray(0)
     }
 
-    /** 供扩展插件读取当前 VRChat 模型 id（最近一次 `/avatar/change`）。 */
+    /** 供扩展插件读取当前 VRChat 模型 id（优先 OSC `/avatar/change`，缺失时回退 API 的 currentAvatar）。 */
     @PublicApi
-    suspend fun avatarId(): String = currentAvatarId
+    suspend fun avatarId(): String = effectiveAvatarId()
+
+    /** 当前登录用户的只读资料快照；未登录时字段为空。 */
+    @PublicApi
+    suspend fun currentUser(): VrcPanelUserProfile = userProfile
+
+    /** 当前使用中的模型信息（只读）。 */
+    @PublicApi
+    suspend fun currentAvatar(): VrcPanelAvatarInfo {
+        val profile = userProfile
+        val outfit = outfitService
+        val id = effectiveAvatarId()
+        val matches = id.isNotBlank() && outfit?.avatarId == id
+        return VrcPanelAvatarInfo(
+            id = id,
+            name = if (matches) outfit?.avatarName.orEmpty() else "",
+            imageUrl = if (id.isNotBlank() && profile.currentAvatar == id) profile.currentAvatarImageUrl else "",
+            tags = if (id.isNotBlank() && profile.currentAvatar == id) profile.currentAvatarTags else emptyList(),
+            source = avatarSource.ifBlank { if (id.isNotBlank()) "api" else "" },
+            paramCount = if (matches) (outfit?.paramCount ?: 0) else -1,
+            oscConfigAvailable = matches && outfit?.configAvailable == true,
+        )
+    }
+
+    /** 账号与 OSC / Pipeline 通道的只读状态快照。 */
+    @PublicApi
+    suspend fun accountState(): VrcPanelAccountState = VrcPanelAccountState(
+        loggedIn = loggedIn,
+        accountId = accountId,
+        accountName = accountName,
+        pendingTwoFactor = pendingTwoFactor,
+        pipelineConnected = pipeline?.connected == true,
+        apiReachable = apiReachable,
+        oscListening = osc?.listening == true,
+    )
+
+    /** 在线好友位置的只读快照（来自好友缓存与 Pipeline 增量事件）。 */
+    @PublicApi
+    suspend fun onlineFriends(): VrcPanelOnlineFriends =
+        VrcPanelOnlineFriends(friends = friendService?.snapshot().orEmpty())
+
+    /**
+     * 注册或更新一个轮盘「扩展」子项；[VrcPanelWheelEntry.key] 需以「插件 id.名称」命名。
+     * 选中时 VRC Panel 通过 Messenger channel `vrc-panel/wheel-event` 把事件回传给所属插件。
+     */
+    @PublicApi
+    suspend fun registerWheelEntry(entry: VrcPanelWheelEntry): String {
+        val key = clipUtf8(entry.key.trim(), 120)
+        if (key.isBlank() || !key.contains('.')) return "轮盘扩展项 key 需形如「插件 id.名称」"
+        val owner = key.substringBefore('.')
+        if (owner.isBlank() || owner == key) return "轮盘扩展项 key 缺少插件 id 前缀"
+        val label = clipUtf8(entry.label.trim(), 60)
+        if (label.isBlank()) return "轮盘扩展项 label 不能为空"
+        return wheelMutex.withLock {
+            if (key !in wheelEntries && wheelEntries.size >= WHEEL_EXTENSION_LIMIT) {
+                return@withLock "轮盘扩展项已达上限（$WHEEL_EXTENSION_LIMIT 项）"
+            }
+            val normalized = VrcPanelWheelEntry(
+                key = key,
+                label = label,
+                action = clipUtf8(entry.action.trim().ifBlank { "invoke" }, 60),
+                arg = clipUtf8(entry.arg.trim(), 120),
+            )
+            wheelEntries.remove(key)
+            wheelEntries[key] = normalized
+            pushWheelItemsLocked()
+            Log.info("已注册轮盘扩展项：$key（$label）")
+            ""
+        }
+    }
+
+    /** 注销轮盘扩展项（插件停用/卸载时调用）。 */
+    @PublicApi
+    suspend fun unregisterWheelEntry(key: String): String {
+        val normalized = clipUtf8(key.trim(), 120)
+        if (normalized.isBlank()) return ""
+        wheelMutex.withLock {
+            if (wheelEntries.remove(normalized) != null) {
+                pushWheelItemsLocked()
+                Log.info("已注销轮盘扩展项：$normalized")
+            }
+        }
+        return ""
+    }
 
     /**
      * 供扩展插件复用 VRC Panel 的 OSC 通道发送消息；空串表示成功。
@@ -520,14 +630,19 @@ class VrcPanelPlugin : Plugin {
         loggedIn = true
         pendingTwoFactor = false
         twoFactorMethods = emptyList()
-        accountId = (user["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        accountName = (user["displayName"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { accountId }
+        val profile = parseUserProfile(user)
+        userProfile = profile
+        accountId = profile.id
+        accountName = profile.displayName.ifBlank { accountId }
         lastError = ""
         noticeText = ""
         note = "已登录 VRChat"
+        profileErrorNoted = false
         sessionSaved = sessionStore?.save(api?.cookieSnapshot().orEmpty()) == true
         if (!sessionSaved) Log.warn("未能保存会话 Cookie（下次启动需要重新登录）")
         pipeline?.start()
+        adoptApiAvatar(profile.currentAvatar)
+        startProfileRefresh()
         scheduleUiSync()
         val ctx = context ?: return
         ctx.scope.launch(ctx.dispatchers.io) {
@@ -537,6 +652,109 @@ class VrcPanelPlugin : Plugin {
                 scheduleUiSync()
             }
         }
+    }
+
+    private fun effectiveAvatarId(): String = currentAvatarId.ifBlank { apiAvatarId }
+
+    private fun parseUserProfile(user: JsonObject): VrcPanelUserProfile {
+        fun text(key: String): String =
+            (user[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }.orEmpty()
+        fun strings(key: String): List<String> =
+            (user[key] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+        return VrcPanelUserProfile(
+            id = text("id"),
+            displayName = text("displayName"),
+            status = text("status"),
+            statusDescription = text("statusDescription"),
+            bio = text("bio"),
+            currentAvatar = text("currentAvatar"),
+            currentAvatarImageUrl = text("currentAvatarImageUrl"),
+            currentAvatarTags = strings("currentAvatarTags"),
+            platform = text("platform").ifBlank { text("last_platform") },
+        )
+    }
+
+    /** API 的 currentAvatar 只在当前模型为空或仍是上一次 API 值时采用，避免覆盖更新的 OSC 事件。 */
+    private fun adoptApiAvatar(apiAvatar: String) {
+        if (apiAvatar.isBlank() || apiAvatar == apiAvatarId) return
+        val previous = apiAvatarId
+        apiAvatarId = apiAvatar
+        if (currentAvatarId.isNotBlank() && currentAvatarId != previous) return
+        val ctx = context ?: return
+        ctx.scope.launch(ctx.dispatchers.io) {
+            if (currentAvatarId.isBlank() || currentAvatarId == previous) {
+                handleAvatarChanged(apiAvatar, source = "api")
+            }
+        }
+    }
+
+    /** 定期刷新当前用户资料与 API 侧 currentAvatar；失败只记录一次日志，不打断会话。 */
+    private fun startProfileRefresh() {
+        val ctx = context ?: return
+        profileJob?.cancel()
+        profileJob = ctx.scope.launch(ctx.dispatchers.io) {
+            while (ctx.scope.isActive) {
+                delay(PROFILE_REFRESH_INTERVAL_MS)
+                if (!loggedIn) break
+                val outcome = runCatching { api?.fetchCurrentUser() }.getOrNull() ?: continue
+                if (outcome.error.isNotBlank()) {
+                    if (!profileErrorNoted) {
+                        profileErrorNoted = true
+                        Log.warn("刷新当前用户资料失败：${outcome.error}")
+                    }
+                    continue
+                }
+                if (!loggedIn) break
+                profileErrorNoted = false
+                val user = outcome.user ?: continue
+                val profile = parseUserProfile(user)
+                userProfile = profile
+                accountId = profile.id.ifBlank { accountId }
+                accountName = profile.displayName.ifBlank { accountName }
+                adoptApiAvatar(profile.currentAvatar)
+                scheduleUiSync()
+            }
+        }
+    }
+
+    private fun pushWheelItemsLocked() {
+        val items = wheelEntries.values.map { entry ->
+            EngineApi.WheelItem(label = entry.label, action = WHEEL_ENTRY_ACTION, arg = entry.key)
+        }
+        engine?.setWheelItems(items)
+    }
+
+    private suspend fun pushWheelItems() {
+        wheelMutex.withLock { pushWheelItemsLocked() }
+    }
+
+    private fun scheduleWheelItemsPush() {
+        val ctx = context ?: return
+        ctx.scope.launch(ctx.dispatchers.io) { pushWheelItems() }
+    }
+
+    private fun clipUtf8(text: String, maxBytes: Int): String {
+        val bytes = text.encodeToByteArray()
+        if (bytes.size <= maxBytes) return text
+        var end = 0
+        var index = 0
+        while (index < text.length) {
+            val ch = text[index]
+            val pair = ch.isHighSurrogate() && index + 1 < text.length && text[index + 1].isLowSurrogate()
+            val byteCount = when {
+                pair -> 4
+                ch.code < 0x80 -> 1
+                ch.code < 0x800 -> 2
+                else -> 3
+            }
+            if (end + byteCount > maxBytes) break
+            end += byteCount
+            index += if (pair) 2 else 1
+        }
+        return text.substring(0, index)
     }
 
     private suspend fun refreshFriendsNow(): String {
@@ -632,6 +850,7 @@ class VrcPanelPlugin : Plugin {
             } else {
                 Log.info("SteamVR 悬浮窗已启动")
             }
+            scheduleWheelItemsPush()
             scheduleUiSync()
             return
         }
@@ -848,7 +1067,34 @@ class VrcPanelPlugin : Plugin {
             "delete-preset" -> {
                 deletePresetNow(item.arg)
             }
+            WHEEL_ENTRY_ACTION -> {
+                dispatchWheelEntry(item.arg)
+            }
         }
+    }
+
+    /** 把轮盘扩展项的选择转发给注册它的插件（Messenger channel `vrc-panel/wheel-event`）。 */
+    private suspend fun dispatchWheelEntry(key: String) {
+        val entry = wheelMutex.withLock { wheelEntries[key] }
+        if (entry == null) {
+            Log.warn("未找到轮盘扩展项：$key")
+            return
+        }
+        val owner = entry.key.substringBefore('.')
+        if (owner.isBlank() || owner == entry.key) {
+            Log.warn("轮盘扩展项缺少插件前缀：${entry.key}")
+            return
+        }
+        val payload = json.encodeToString(
+            VrcPanelWheelEvent.serializer(),
+            VrcPanelWheelEvent(key = entry.key, action = entry.action, arg = entry.arg),
+        ).encodeToByteArray()
+        runCatching {
+            context?.server?.messenger?.post(
+                Message(target = owner, channel = WHEEL_EVENT_CHANNEL, payload = payload),
+            )
+        }.onFailure { Log.warn("转发轮盘事件到 $owner 失败：${it.message}") }
+        Log.info("轮盘扩展项：${entry.label} → $owner")
     }
 
     private fun switchPage(target: String) {
@@ -998,9 +1244,14 @@ class VrcPanelPlugin : Plugin {
         scheduleUiSync()
     }
 
-    private suspend fun handleAvatarChanged(avatarId: String) {
+    private suspend fun handleAvatarChanged(avatarId: String, source: String = "osc") {
         currentAvatarId = avatarId
-        Log.info("OSC 收到 /avatar/change：$avatarId")
+        avatarSource = source
+        if (source == "osc") {
+            Log.info("OSC 收到 /avatar/change：$avatarId")
+        } else {
+            Log.info("API 同步当前模型：$avatarId")
+        }
         val service = outfitService
         if (service == null) {
             oscNote = "OSC 收到 /avatar/change $avatarId"
@@ -1056,6 +1307,10 @@ class VrcPanelPlugin : Plugin {
 
     companion object {
         const val SECTION = "vrcpanel"
+        const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
+        private const val WHEEL_ENTRY_ACTION = "wheel-entry"
+        private const val WHEEL_EXTENSION_LIMIT = 8
+        private const val PROFILE_REFRESH_INTERVAL_MS = 30_000L
 
         val PAGE = UiPage(
             id = "main",

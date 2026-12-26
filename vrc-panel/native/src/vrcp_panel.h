@@ -25,6 +25,8 @@ constexpr const char* kWheelModelName = "wheel";
 constexpr int kWheelSize = 512;
 constexpr int kWheelSectorCount = 8;
 constexpr float kWheelCenterPx = 256.0f;
+// 根层「扩展」扇区，子项由插件经 vrcp_wheel_set_items 动态注册（最多 VRCP_WHEEL_MAX_ITEMS 项）。
+constexpr int kWheelExtensionRootSlot = 5;
 
 struct PanelRow {
     Rml::String key;
@@ -75,6 +77,7 @@ int WheelRootCount();
 int WheelChildSlot(int root_slot, int child_index);
 const WheelItemDef* WheelChildItem(int root_slot, int slot);
 int WheelChildSlotCount(int root_slot);
+int WheelExtensionCount();
 
 // 径向轮盘数据模型：根层与粘滞子轮盘共用 8 个扇区槽位。
 struct WheelState {
@@ -110,6 +113,8 @@ public:
     Rml::Context* context() const { return context_; }
 
     bool BootWheel(const std::string& document_text, int size, std::string& error);
+    // 同步 Shared() 里的轮盘扩展项；有变化时返回 true。
+    bool SyncWheelExtensions();
     // 根层高亮；slot=-1 表示中心死区。
     bool SetWheelRootSector(int slot);
     // 进入/退出粘滞子轮盘；root_slot 为根层群组扇区。
@@ -127,6 +132,7 @@ private:
     PanelRuntime runtime_;
     bool rml_ready_ = false;
 
+    uint64_t wheel_ext_revision_ = 0;
     Rml::Context* wheel_context_ = nullptr;
     Rml::ElementDocument* wheel_document_ = nullptr;
     Rml::Element* wheel_cursor_ = nullptr;

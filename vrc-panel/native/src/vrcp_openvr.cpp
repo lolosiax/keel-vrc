@@ -1784,6 +1784,10 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         if (!res.window_state.running) break;
 
         if (res.session.Sync()) dirty = true;
+        if (res.session.SyncWheelExtensions()) {
+            if (res.wheel_visible) submit_wheel_texture();
+            trace.Write("轮盘扩展项已更新：" + std::to_string(vrcp::WheelExtensionCount()) + " 项");
+        }
         if (ProcessOverlayEvents(res.overlay, res.dashboard_main, res.session.context(), width, height, trace)) dirty = true;
         if (res.hmd_overlay != vr::k_ulOverlayHandleInvalid &&
             ProcessOverlayEvents(res.overlay, res.hmd_overlay, res.session.context(), width, height, trace)) {

@@ -9,6 +9,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -33,8 +35,11 @@ import moe.lolosia.vrcft.model.VrcftParameterValue
 import moe.lolosia.vrcft.model.VrcftRegistryState
 import moe.lolosia.vrcft.model.VrcftSettings
 import moe.lolosia.vrcft.model.VrcftSnapshot
+import moe.lolosia.vrcpanel.api.VrcPanelAvatarInfo
 import moe.lolosia.vrcpanel.api.VrcPanelOscKind
 import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
+import moe.lolosia.vrcpanel.api.VrcPanelWheelEntry
+import moe.lolosia.vrcpanel.api.VrcPanelWheelEvent
 import moe.lolosia.vrcpanel.plugin.VrcPanelPlugin
 import moe.lolosia.vrcpanel.plugin.vrcPanelPluginOrNull
 
@@ -62,6 +67,12 @@ class VrcftPlugin : Plugin {
     private var forwardError = ""
     @Volatile
     private var avatarId = ""
+    @Volatile
+    private var avatarName = ""
+    @Volatile
+    private var wheelLabel = ""
+    @Volatile
+    private var wheelErrorNoted = false
     @Volatile
     private var panelAvailable = false
     @Volatile
@@ -191,6 +202,7 @@ class VrcftPlugin : Plugin {
         override suspend fun saveSettings(settings: VrcftSettings) {
             applySettings(settings)
             refreshPanelState()
+            updateWheelEntry()
         }
 
         override suspend fun openConsole(): String {
@@ -301,9 +313,65 @@ class VrcftPlugin : Plugin {
         resetRestartBackoff()
         receiver?.stop()
         receiver = null
+        val currentPanel = panel
+        panel = null
+        wheelLabel = ""
+        wheelErrorNoted = false
+        if (currentPanel != null) {
+            CoroutineScope(Dispatchers.Default).launch {
+                runCatching { currentPanel.unregisterWheelEntry(WHEEL_KEY) }
+                    .onFailure { Log.warn("注销面捕轮盘项失败：${it.message}") }
+            }
+        }
         context?.ui?.unprovide("vrcft")
         context?.ui?.unregister(PAGE.id)
         Log.info("VRC VRCFT 已停止")
+    }
+
+    /** 轮盘「扩展」扇区被选中：切换面捕启停并同步标签。 */
+    override fun onMessage(message: Message): ByteArray? {
+        if (message.channel != WHEEL_EVENT_CHANNEL) return null
+        val event = runCatching {
+            JSON.decodeFromString(VrcPanelWheelEvent.serializer(), message.payload.decodeToString())
+        }.getOrNull() ?: return ByteArray(0)
+        if (event.key == WHEEL_KEY && event.action == WHEEL_ACTION) {
+            val ctx = context
+            if (ctx != null) {
+                ctx.scope.launch(ctx.dispatchers.io) { toggleEnabledFromWheel() }
+            } else {
+                Log.warn("轮盘切换面捕失败：插件尚未就绪")
+            }
+        }
+        return ByteArray(0)
+    }
+
+    private suspend fun toggleEnabledFromWheel() {
+        val next = settings.copy(enabled = !settings.enabled)
+        applySettings(next)
+        refreshPanelState()
+        updateWheelEntry()
+        val state = if (next.enabled) "开启" else "关闭"
+        Log.info("轮盘切换面捕：$state")
+        appendLog("轮盘切换面捕：$state")
+    }
+
+    /** 注册/更新轮盘扩展项标签（面捕：开/关）；标签未变化时不重复调用。 */
+    private suspend fun updateWheelEntry() {
+        val current = panel ?: return
+        val label = if (settings.enabled) "面捕：开" else "面捕：关"
+        if (label == wheelLabel) return
+        val error = runCatching {
+            current.registerWheelEntry(
+                VrcPanelWheelEntry(key = WHEEL_KEY, label = label, action = WHEEL_ACTION),
+            )
+        }.getOrElse { it.message ?: "注册轮盘项失败" }
+        if (error.isBlank()) {
+            wheelLabel = label
+            wheelErrorNoted = false
+        } else if (!wheelErrorNoted) {
+            wheelErrorNoted = true
+            Log.warn("注册面捕轮盘项失败：$error")
+        }
     }
 
     /** 通过 vrc-panel-api 的 PublicApi 访问器读取 VRC Panel 的当前模型；提供者缺席时降级。 */
@@ -314,6 +382,7 @@ class VrcftPlugin : Plugin {
             panelAvailable = false
             bridgeLogged = false
             avatarId = ""
+            avatarName = ""
             avatarError = ""
             status = "未找到 VRC Panel 插件（依赖 vrc-panel）"
             lifecycleMutex.withLock {
@@ -324,18 +393,22 @@ class VrcftPlugin : Plugin {
             return
         }
         panelAvailable = true
-        val failure = runCatching { current.avatarId() }
+        val failure = runCatching { current.currentAvatar() }
         if (failure.isFailure) {
             avatarId = ""
+            avatarName = ""
             avatarError = failure.exceptionOrNull()?.message ?: "读取 VRC Panel 模型信息失败"
         } else {
-            avatarId = failure.getOrDefault("")
+            val info = failure.getOrDefault(VrcPanelAvatarInfo())
+            avatarId = info.id
+            avatarName = info.name
             avatarError = ""
         }
         if (avatarError.isBlank() && !bridgeLogged) {
             bridgeLogged = true
-            Log.info("已连接 VRC Panel 插件（当前模型：${avatarId.ifBlank { "无" }}）")
-            appendLog("已连接 VRC Panel 插件（当前模型：${avatarId.ifBlank { "无" }}）")
+            val label = avatarName.ifBlank { avatarId }.ifBlank { "无" }
+            Log.info("已连接 VRC Panel 插件（当前模型：$label）")
+            appendLog("已连接 VRC Panel 插件（当前模型：$label）")
         }
         lifecycleMutex.withLock {
             checkRuntimeHealth()
@@ -343,6 +416,7 @@ class VrcftPlugin : Plugin {
             if (runtime != null) sendRuntimeControls()
         }
         status = buildStatus()
+        updateWheelEntry()
     }
 
     /** 宿主进程退出时清理本次运行；短时间内反复崩溃则退避，避免每 2 秒重启打转。 */
@@ -855,6 +929,9 @@ class VrcftPlugin : Plugin {
         private const val RESTART_MAX_DELAY_MS = 30_000L
         private val MODULE_IMAGE_RECHECK = 30.seconds
         private const val UPLOAD_ZIP_PREFIX = "uploadzip|"
+        private const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
+        private const val WHEEL_KEY = "vrc-vrcft.toggle"
+        private const val WHEEL_ACTION = "toggle"
         private val JSON = Json { ignoreUnknownKeys = true }
 
         val PAGE = UiPage(

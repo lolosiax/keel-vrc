@@ -256,4 +256,26 @@ int32_t vrcp_ui_set_action_callback(vrcp_ui_action_callback callback, void* user
     return VRCP_OK;
 }
 
+int32_t vrcp_wheel_set_items(const vrcp_wheel_item* items, int32_t count) {
+    vrcp::EngineShared& s = vrcp::Shared();
+    std::vector<vrcp::WheelExtensionItem> next;
+    if (items != nullptr && count > 0) {
+        const int32_t limit = count > VRCP_WHEEL_MAX_ITEMS ? VRCP_WHEEL_MAX_ITEMS : count;
+        next.reserve(static_cast<size_t>(limit));
+        for (int32_t i = 0; i < limit; ++i) {
+            vrcp::WheelExtensionItem item;
+            item.label = vrcp::CopyField(items[i].label, sizeof(items[i].label));
+            item.action = vrcp::CopyField(items[i].action, sizeof(items[i].action));
+            item.arg = vrcp::CopyField(items[i].arg, sizeof(items[i].arg));
+            next.push_back(std::move(item));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.wheel_items = std::move(next);
+        ++s.wheel_items_revision;
+    }
+    return VRCP_OK;
+}
+
 }  // extern "C"

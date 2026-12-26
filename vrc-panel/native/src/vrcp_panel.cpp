@@ -83,17 +83,21 @@ constexpr WheelItemDef kOutfitChildren[] = {
     {"刷新好友", "refresh", "", nullptr, 0},
 };
 
-// 扇区 0=右，逆时针每 45° 一个。
-constexpr WheelItemDef kWheelRootItems[kWheelSectorCount] = {
+// 扇区 0=右，逆时针每 45° 一个；「扩展」扇区的子项由下游插件动态注册（渲染线程填充）。
+WheelItemDef kWheelRootItems[kWheelSectorCount] = {
     {"静音", "toggle-mute", "", nullptr, 0},
     {"预设", "group", "", kPresetChildren, static_cast<int>(std::size(kPresetChildren))},
     {"刷新", "refresh", "", nullptr, 0},
     {"换装", "group", "", kOutfitChildren, static_cast<int>(std::size(kOutfitChildren))},
     {"好友页", "show-friends", "", nullptr, 0},
-    {"保存穿着", "save-preset", "", nullptr, 0},
+    {"扩展", "group", "", nullptr, 0},
     {"预设 1", "apply-preset-index", "0", nullptr, 0},
     {"预设 2", "apply-preset-index", "1", nullptr, 0},
 };
+
+// 轮盘扩展项存储与定义（仅渲染线程访问；defs 的指针指向 items 内稳定的 std::string 缓冲）。
+std::vector<WheelExtensionItem> g_wheel_extension_items;
+std::vector<WheelItemDef> g_wheel_extension_defs;
 
 std::string InlineStyles(const std::string& rml, const std::string& rcss) {
     std::string doc = rml;
@@ -180,6 +184,10 @@ int WheelChildSlotCount(int root_slot) {
     if (root_slot < 0 || root_slot >= kWheelSectorCount) return 0;
     const WheelItemDef& root = kWheelRootItems[root_slot];
     return root.children != nullptr ? root.child_count : 0;
+}
+
+int WheelExtensionCount() {
+    return static_cast<int>(g_wheel_extension_defs.size());
 }
 
 void DispatchPanelAction(const std::string& action, const std::string& arg) {
@@ -399,6 +407,13 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         wheel_context_ = nullptr;
         return false;
     }
+    // 每次重建会话都清空旧线程可能遗留的扩展项，随后由 SyncWheelExtensions 按共享 revision 同步
+    g_wheel_extension_items.clear();
+    g_wheel_extension_defs.clear();
+    kWheelRootItems[kWheelExtensionRootSlot].children = nullptr;
+    kWheelRootItems[kWheelExtensionRootSlot].child_count = 0;
+    wheel_ext_revision_ = 0;
+
     for (int i = 0; i < kWheelSectorCount; ++i) {
         wheel_.root_label[i] = kWheelRootItems[i].label;
     }
@@ -463,6 +478,62 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
     wheel_sub_ = wheel_document_->GetElementById("sub-wheel");
     if (wheel_sub_ != nullptr) wheel_sub_->SetProperty("display", "none");
     SetWheelCursorPx(kWheelCenterPx - 14.0f, kWheelCenterPx - 14.0f);
+    return true;
+}
+
+bool PanelSession::SyncWheelExtensions() {
+    std::vector<WheelExtensionItem> next;
+    uint64_t revision = 0;
+    {
+        EngineShared& shared = Shared();
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        revision = shared.wheel_items_revision;
+        if (revision == wheel_ext_revision_) return false;
+        next = shared.wheel_items;
+    }
+    wheel_ext_revision_ = revision;
+    g_wheel_extension_items = std::move(next);
+    g_wheel_extension_defs.clear();
+    g_wheel_extension_defs.reserve(g_wheel_extension_items.size());
+    for (const WheelExtensionItem& item : g_wheel_extension_items) {
+        WheelItemDef def = {};
+        def.label = item.label.c_str();
+        def.action = item.action.c_str();
+        def.arg = item.arg.c_str();
+        g_wheel_extension_defs.push_back(def);
+    }
+    WheelItemDef& root = kWheelRootItems[kWheelExtensionRootSlot];
+    root.children = g_wheel_extension_defs.empty() ? nullptr : g_wheel_extension_defs.data();
+    root.child_count = static_cast<int>(g_wheel_extension_defs.size());
+
+    if (wheel_context_ == nullptr) return true;
+    if (!wheel_sub_visible_ || wheel_sub_root_slot_ != kWheelExtensionRootSlot) return true;
+
+    for (int slot = 0; slot < kWheelSectorCount; ++slot) {
+        const WheelItemDef* child = WheelChildItem(kWheelExtensionRootSlot, slot);
+        const Rml::String label = child != nullptr && child->label != nullptr ? child->label : "";
+        if (wheel_.sub_label[slot] != label) {
+            wheel_.sub_label[slot] = label;
+            wheel_handle_.DirtyVariable(("subLabel" + std::to_string(slot)).c_str());
+        }
+    }
+    if (wheel_sub_slot_ >= 0 && WheelChildItem(kWheelExtensionRootSlot, wheel_sub_slot_) == nullptr) {
+        wheel_sub_slot_ = -1;
+        for (int slot = 0; slot < kWheelSectorCount; ++slot) {
+            if (wheel_.sub_active[slot]) {
+                wheel_.sub_active[slot] = false;
+                wheel_handle_.DirtyVariable(("subActive" + std::to_string(slot)).c_str());
+            }
+        }
+    }
+    const WheelItemDef* selected = wheel_sub_slot_ >= 0
+        ? WheelChildItem(kWheelExtensionRootSlot, wheel_sub_slot_)
+        : nullptr;
+    const std::string center = selected != nullptr && selected->label != nullptr ? selected->label : "";
+    if (wheel_.center_label != center) {
+        wheel_.center_label = center;
+        wheel_handle_.DirtyVariable("centerLabel");
+    }
     return true;
 }
 

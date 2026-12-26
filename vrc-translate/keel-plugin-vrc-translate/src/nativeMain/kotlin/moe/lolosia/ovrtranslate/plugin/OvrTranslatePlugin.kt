@@ -1,6 +1,8 @@
 package moe.lolosia.ovrtranslate.plugin
 
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -47,6 +49,10 @@ class OvrTranslatePlugin : Plugin {
     private var surfaceReady = false
     @Volatile
     private var surfaceError = ""
+    @Volatile
+    private var wheelLabel = ""
+    @Volatile
+    private var wheelErrorNoted = false
     private var chatboxJob: Job? = null
     private var overlayJob: Job? = null
     private var modelJob: Job? = null
@@ -63,19 +69,20 @@ class OvrTranslatePlugin : Plugin {
             val status = runCatching {
                 json.decodeFromString(EngineStatus.serializer(), text)
             }.getOrElse { EngineStatus() }
+            val running = status.running
             return TranslationSnapshot(
-                running = status.running,
+                running = running,
                 overlayConnected = surfaceReady,
                 overlayError = surfaceError,
-                systemCapturing = status.systemCapturing,
-                micCapturing = status.micCapturing,
-                systemError = status.systemError,
-                micError = status.micError,
+                systemCapturing = status.systemCapturing && running,
+                micCapturing = status.micCapturing && running,
+                systemError = if (running) status.systemError else "",
+                micError = if (running) status.micError else "",
                 segments = status.segments,
                 translations = status.translations,
                 oscSent = status.oscSent,
                 note = status.note,
-                lastError = status.lastError,
+                lastError = if (running) status.lastError else "",
                 history = status.history,
             )
         }
@@ -98,6 +105,7 @@ class OvrTranslatePlugin : Plugin {
             }
             api.setNote("")
             Log.info("引擎已重新启动")
+            syncWheelEntry(true)
             return ""
         }
 
@@ -105,6 +113,8 @@ class OvrTranslatePlugin : Plugin {
             val api = engine ?: return
             api.stop()
             api.setNote("引擎已停止")
+            Log.info("OVR Translate 引擎已停止")
+            syncWheelEntry(false)
         }
 
         override suspend fun openConsole(): String {
@@ -198,13 +208,35 @@ class OvrTranslatePlugin : Plugin {
         }
         val currentPanel = panel
         panel = null
+        wheelLabel = ""
+        wheelErrorNoted = false
         if (currentPanel != null) {
-            runCatching { ctx?.scope?.launch(ctx.dispatchers.io) { currentPanel.overlayRemove(SURFACE_KEY) } }
+            // 插件 scope 正在停止，不能挂在它下面移除 surface / 轮盘项；用独立作用域完成一次清理
+            CoroutineScope(Dispatchers.Default).launch {
+                runCatching { currentPanel.overlayRemove(SURFACE_KEY) }
+                    .onFailure { Log.warn("移除翻译悬浮窗失败：${it.message}") }
+                runCatching { currentPanel.unregisterWheelEntry(WHEEL_KEY) }
+                    .onFailure { Log.warn("注销翻译轮盘项失败：${it.message}") }
+            }
         }
         Log.info("OVR Translate 已停止")
     }
 
     override fun onMessage(message: Message): ByteArray? {
+        if (message.channel == WHEEL_EVENT_CHANNEL) {
+            val event = runCatching {
+                json.decodeFromString(VrcPanelWheelEvent.serializer(), message.payload.decodeToString())
+            }.getOrNull() ?: return ByteArray(0)
+            if (event.key == WHEEL_KEY && event.action == WHEEL_ACTION) {
+                val ctx = context
+                if (ctx != null) {
+                    ctx.scope.launch(ctx.dispatchers.io) { toggleFromWheel() }
+                } else {
+                    Log.warn("轮盘切换翻译失败：插件尚未就绪")
+                }
+            }
+            return ByteArray(0)
+        }
         if (message.channel != "vrc-panel/overlay-event") return null
         return runCatching {
             val event = json.decodeFromString(VrcPanelOverlayEvent.serializer(), message.payload.decodeToString())
@@ -213,6 +245,46 @@ class OvrTranslatePlugin : Plugin {
         }.getOrElse {
             Log.warn("解析翻译悬浮窗事件失败：${it.message}")
             ByteArray(0)
+        }
+    }
+
+    /** 轮盘「扩展」扇区被选中：切换翻译引擎启停并同步标签。 */
+    private suspend fun toggleFromWheel() {
+        val api = engine
+        if (api == null) {
+            Log.warn("轮盘切换翻译失败：原生引擎尚未就绪")
+            return
+        }
+        if (api.isRunning()) {
+            service.stop()
+            Log.info("轮盘切换翻译：关闭")
+        } else {
+            val error = service.start()
+            if (error.isNotBlank()) {
+                Log.warn("轮盘启动翻译失败：$error")
+            } else {
+                Log.info("轮盘切换翻译：开启")
+            }
+        }
+        syncWheelEntry(engine?.isRunning() == true)
+    }
+
+    /** 注册/更新轮盘扩展项标签（翻译：开/关）；标签未变化时不重复调用。 */
+    private suspend fun syncWheelEntry(running: Boolean) {
+        val target = panel ?: return
+        val label = if (running) "翻译：开" else "翻译：关"
+        if (label == wheelLabel) return
+        val error = runCatching {
+            target.registerWheelEntry(
+                VrcPanelWheelEntry(key = WHEEL_KEY, label = label, action = WHEEL_ACTION),
+            )
+        }.getOrElse { it.message ?: "注册轮盘项失败" }
+        if (error.isBlank()) {
+            wheelLabel = label
+            wheelErrorNoted = false
+        } else if (!wheelErrorNoted) {
+            wheelErrorNoted = true
+            Log.warn("注册翻译轮盘项失败：$error")
         }
     }
 
@@ -243,7 +315,18 @@ class OvrTranslatePlugin : Plugin {
     }
 
     private suspend fun syncOverlayOnce(target: VrcPanelPlugin) {
-        val spec = overlaySpec(visible = settings.overlayEnabled)
+        val api = engine
+        val status = if (api == null) {
+            EngineStatus()
+        } else {
+            val statusText = api.statusJson()
+            runCatching { json.decodeFromString(EngineStatus.serializer(), statusText) }
+                .getOrElse { EngineStatus() }
+        }
+        val running = api?.isRunning() == true && status.running
+        syncWheelEntry(running)
+        // 引擎停止时自动隐藏悬浮窗，避免停在旧画面/旧错误上
+        val spec = overlaySpec(visible = settings.overlayEnabled && running)
         if (!surfaceReady) {
             val error = runCatching { target.overlayCreate(spec) }
                 .getOrElse { it.message ?: "创建翻译悬浮窗失败" }
@@ -267,10 +350,7 @@ class OvrTranslatePlugin : Plugin {
                 surfaceError = error
             }
         }
-        val api = engine ?: return
-        val statusText = api.statusJson()
-        val status = runCatching { json.decodeFromString(EngineStatus.serializer(), statusText) }
-            .getOrElse { EngineStatus() }
+        if (api == null) return
         val systemItems = status.history.filter { it.channel == "system" }
         val newest = systemItems.getOrNull(0)
         val previous = systemItems.getOrNull(1)
@@ -280,16 +360,20 @@ class OvrTranslatePlugin : Plugin {
             put(
                 "status",
                 when {
+                    !running -> "引擎已停止"
                     status.systemCapturing -> "正在聆听系统音频…"
                     status.micCapturing -> "麦克风采集中…"
                     else -> "等待系统音频…"
                 },
             )
-            put("original", newest?.original.orEmpty())
-            put("translated", newest?.translated.orEmpty())
-            put("previous", previous?.translated.orEmpty())
-            put("error", status.lastError.ifBlank { status.systemError })
-            put("note", "分段 ${status.segments} · 译文 ${status.translations} · OSC ${status.oscSent}")
+            put("original", if (running) newest?.original.orEmpty() else "")
+            put("translated", if (running) newest?.translated.orEmpty() else "")
+            put("previous", if (running) previous?.translated.orEmpty() else "")
+            put("error", if (running) status.lastError.ifBlank { status.systemError } else "")
+            put(
+                "note",
+                if (running) "分段 ${status.segments} · 译文 ${status.translations} · OSC ${status.oscSent}" else "引擎已停止",
+            )
         }
         surfaceRevision += 1
         val error = runCatching {
@@ -394,6 +478,9 @@ class OvrTranslatePlugin : Plugin {
 
     companion object {
         const val SURFACE_KEY = "vrc-translate.main"
+        private const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
+        private const val WHEEL_KEY = "vrc-translate.toggle"
+        private const val WHEEL_ACTION = "toggle"
         private const val SURFACE_WIDTH = 1024
         private const val SURFACE_HEIGHT = 512
 

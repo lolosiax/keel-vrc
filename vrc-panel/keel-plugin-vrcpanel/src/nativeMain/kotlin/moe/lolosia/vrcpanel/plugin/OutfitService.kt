@@ -74,6 +74,10 @@ internal class OutfitService(
     var configError: String = ""
         private set
 
+    /** 当前模型是否已加载到 VRChat 生成的 OSC 参数配置。 */
+    val configAvailable: Boolean
+        get() = avatarId.isNotBlank() && configError.isBlank()
+
     @Volatile
     var lastNote: String = ""
         private set

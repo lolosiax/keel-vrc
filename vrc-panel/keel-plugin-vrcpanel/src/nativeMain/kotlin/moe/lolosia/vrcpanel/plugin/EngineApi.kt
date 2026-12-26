@@ -9,9 +9,11 @@ import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryExW
 import vrcp.VRCP_SCALAR_STRING
+import vrcp.VRCP_WHEEL_MAX_ITEMS
 import vrcp.vrcp_config
 import vrcp.vrcp_instance_row
 import vrcp.vrcp_surface_desc
+import vrcp.vrcp_wheel_item
 
 @Volatile
 private var actionSink: ((String, String) -> Unit)? = null
@@ -68,6 +70,12 @@ internal class EngineApi private constructor(private val module: HMODULE) {
     data class SurfaceViewModel(
         val scalars: Map<String, String>,
         val rows: List<SurfaceRow>,
+    )
+
+    data class WheelItem(
+        val label: String,
+        val action: String,
+        val arg: String,
     )
 
     private val startFn: CPointer<CFunction<(CPointer<vrcp_config>?) -> Int>>? =
@@ -127,6 +135,8 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "vrcp_surface_set_input")?.reinterpret()
     private val surfaceSimulateTouchFn: CPointer<CFunction<(CPointer<ByteVar>?, Float, Float, Int) -> Int>>? =
         GetProcAddress(module, "vrcp_surface_simulate_touch")?.reinterpret()
+    private val wheelSetItemsFn: CPointer<CFunction<(CPointer<vrcp_wheel_item>?, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_wheel_set_items")?.reinterpret()
 
     fun start(settings: VrcPanelSettings, dataDir: String, uiDir: String, openvrDll: String): Int =
         withConfig(settings, dataDir, uiDir, openvrDll) { config ->
@@ -267,6 +277,22 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         surfaceSimulateTouchFn?.invoke(key.cstr.ptr, x, y, state)
     }
 
+    fun setWheelItems(items: List<WheelItem>) = memScoped {
+        if (items.isEmpty()) {
+            wheelSetItemsFn?.invoke(null, 0)
+            return@memScoped
+        }
+        val limited = items.take(VRCP_WHEEL_MAX_ITEMS)
+        val array = allocArray<vrcp_wheel_item>(limited.size)
+        limited.forEachIndexed { index, item ->
+            val row = array[index]
+            writeText(row.label, 64, item.label)
+            writeText(row.action, 64, item.action)
+            writeText(row.arg, 128, item.arg)
+        }
+        wheelSetItemsFn?.invoke(array, limited.size)
+    }
+
     fun close() {
         actionSink = null
         surfaceEventSink = null
@@ -319,7 +345,7 @@ internal class EngineApi private constructor(private val module: HMODULE) {
                 api.setSurfaceEventCallbackFn == null || api.surfaceCreateFn == null || api.surfaceDestroyFn == null ||
                 api.surfaceViewModelBeginFn == null || api.surfaceViewModelScalarFn == null ||
                 api.surfaceViewModelRowBeginFn == null || api.surfaceViewModelRowFieldFn == null ||
-                api.surfaceViewModelEndFn == null
+                api.surfaceViewModelEndFn == null || api.wheelSetItemsFn == null
             ) {
                 FreeLibrary(module)
                 return@memScoped null

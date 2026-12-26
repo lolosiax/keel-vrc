@@ -337,6 +337,12 @@ int32_t ovrt_engine_stop(void) {
     }
     g_engine.system_capturing.store(false);
     g_engine.mic_capturing.store(false);
+    {
+        std::lock_guard<std::mutex> lock(g_engine.status_lock);
+        g_engine.system_error.clear();
+        g_engine.mic_error.clear();
+        g_engine.last_error.clear();
+    }
     return OVRT_OK;
 }
 

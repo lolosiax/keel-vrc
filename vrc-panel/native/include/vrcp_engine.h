@@ -177,6 +177,21 @@ VRCP_ENGINE_API int32_t vrcp_surface_simulate_touch(const char* key, float x, fl
 /* 触觉脉冲：封装 IVRSystem::TriggerHapticPulse；mock 后端在预览窗口回显。 */
 VRCP_ENGINE_API int32_t vrcp_haptic_pulse(int32_t hand, double duration_seconds);
 
+/* ------------------------------------------------------------------------- */
+/* 轮盘扩展项：显示在根层「扩展」扇区的粘滞子轮盘中（最多 8 项）                 */
+/* ------------------------------------------------------------------------- */
+
+#define VRCP_WHEEL_MAX_ITEMS 8
+
+typedef struct vrcp_wheel_item {
+    char label[64];    /* 扇区显示文本（UTF-8） */
+    char action[64];   /* 选中时经 action 回调回传的动作名 */
+    char arg[128];     /* 动作参数，可为空 */
+} vrcp_wheel_item;
+
+/* 替换全部扩展项（按 2/4/8 项均匀分布）；count = 0 清空。 */
+VRCP_ENGINE_API int32_t vrcp_wheel_set_items(const vrcp_wheel_item* items, int32_t count);
+
 #ifdef __cplusplus
 }
 #endif

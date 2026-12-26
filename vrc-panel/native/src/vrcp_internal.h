@@ -92,6 +92,13 @@ struct PendingTouch {
     int32_t state = VRCP_TOUCH_MOVE;
 };
 
+// 下游插件注册的轮盘扩展项（「扩展」扇区的粘滞子项），由渲染线程按 revision 同步。
+struct WheelExtensionItem {
+    std::string label;
+    std::string action;
+    std::string arg;
+};
+
 struct EngineShared {
     std::mutex mutex;
     std::condition_variable cv;
@@ -112,6 +119,9 @@ struct EngineShared {
     std::vector<PendingTouch> touches;
     vrcp_surface_event_callback surface_event_callback = nullptr;
     void* surface_event_user = nullptr;
+
+    std::vector<WheelExtensionItem> wheel_items;
+    uint64_t wheel_items_revision = 0;
 
     // 当前 OpenVR / D3D11 会话（低层逃生口）；仅渲染线程写入。
     vrcp_native_overlay_context native_context = {};

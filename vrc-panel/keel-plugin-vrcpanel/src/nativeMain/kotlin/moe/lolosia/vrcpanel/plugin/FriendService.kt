@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import moe.lolosia.vrcpanel.api.VrcPanelFriendLocation
 import platform.posix.time
 
 /**
@@ -182,6 +183,24 @@ internal class FriendService(
             }
         }
         if (changed) onChanged()
+    }
+
+    /** 在线好友位置只读快照；world 名称取已缓存值，未取到时退回 worldId。 */
+    suspend fun snapshot(): List<VrcPanelFriendLocation> = mutex.withLock {
+        friends.values.map { entry ->
+            val info = LocationParser.parse(entry.location)
+            VrcPanelFriendLocation(
+                id = entry.id,
+                displayName = entry.displayName,
+                location = entry.location,
+                worldId = info.worldId,
+                worldName = if (info.worldId.isBlank()) "" else worldNames[info.worldId] ?: info.worldId,
+                instanceId = info.instanceId,
+                platform = entry.platform,
+                state = entry.state,
+                travelingToLocation = entry.travelingToLocation,
+            )
+        }.sortedBy { it.displayName }
     }
 
     suspend fun buildRows(): List<EngineApi.Row> = mutex.withLock {

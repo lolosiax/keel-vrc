@@ -36,7 +36,7 @@
 - 链路一与链路二均已实现：
   - `native/`：`ovrt_engine.dll`（WASAPI 系统音频回环 + 麦克风非独占采集、能量 VAD 分段、whisper.cpp 转写、AUTODL DeepSeek 翻译）；不加载 `openvr_api.dll`、不做 OpenVR 渲染、不内置 OSC 发送；只通过 `ovrt_engine_set_chatbox_callback` 把聊天框译文交给插件。控制面板由通用 `keel-plugin-webview` 托管。
   - `core/` / `ui/`：共享设置与状态模型、Compose wasmJs 控制面板（只保留业务开关/语种/LLM 配置，不再含 OSC 端点与悬浮窗几何参数）。
-  - `keel-plugin-vrc-translate/`：keel 插件，负责资源物化、配置持久化、引擎与面板生命周期、ASR 模型自动下载、向 `vrc-panel` 注册 `vrc-translate.main` surface 并每 300ms 推送 ViewModel、处理 `vrc-panel/overlay-event` 事件。
+  - `keel-plugin-vrc-translate/`：keel 插件，负责资源物化、配置持久化、引擎与面板生命周期、ASR 模型自动下载、向 `vrc-panel` 注册 `vrc-translate.main` surface 并每 300ms 推送 ViewModel、处理 `vrc-panel/overlay-event` 事件；向 VRC Panel 轮盘「扩展」扇区注册 `vrc-translate.toggle`（标签 `翻译：开/关`），通过 channel `vrc-panel/wheel-event` 的 `VrcPanelWheelEvent` 切换引擎启停并同步标签。
 - 聊天框 OSC：强依赖 `vrc-panel`，经 `vrcPanelPlugin.sendChatbox(...)` 复用其 OSC 通道（含路由表）；原生层无 UDP 回退。
 - 默认大模型配置取自 AUTODL 上的 `DeepSeek-V4.1-Flash-1017`，默认显式 HTTP 代理为 `http://127.0.0.1:7890`（可在面板中修改或留空直连）。
 - whisper 运行器随插件打包；`ggml-base.bin` 首次启动时自动下载到插件数据目录的 `whisper/` 下。
