@@ -3,6 +3,7 @@
 
 #include "vrcp_engine.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
@@ -100,6 +101,21 @@ struct WheelSlotModel {
     std::string icon;
     std::string action;
     std::string arg;
+    int32_t kind = 0;
+    int32_t has_submenu = 0;
+};
+
+// 外层子菜单项。
+struct WheelChildModel {
+    int32_t parent_slot = 0;
+    int32_t offset = 0;
+    int32_t kind = 0;
+    std::string id;
+    std::string label;
+    std::string description;
+    std::string icon;
+    std::string action;
+    std::string arg;
 };
 
 struct EngineShared {
@@ -125,6 +141,11 @@ struct EngineShared {
 
     WheelSlotModel wheel_slots[VRCP_WHEEL_SLOT_COUNT] = {};
     uint64_t wheel_slots_revision = 0;
+    WheelChildModel wheel_children[VRCP_WHEEL_CHILD_MAX] = {};
+    int32_t wheel_child_count = 0;
+    uint64_t wheel_children_revision = 0;
+    // 主菜单 / 子菜单边界坡强度倍率（1~20），渲染线程每帧读取。
+    std::atomic<double> wheel_boundary_strength{8.0};
     // 跨线程请求：渲染线程下一轮处理 ShowDashboard（只在渲染线程碰 OpenVR）。
     bool show_dashboard_requested = false;
 

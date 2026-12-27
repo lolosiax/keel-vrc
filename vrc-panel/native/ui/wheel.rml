@@ -5,12 +5,18 @@
 </head>
 <body data-model="wheel">
 	<div class="wheel">
-		<div class="halo"></div>
-		<div class="plate"></div>
-		<div class="orbit orbit-outer"></div>
+		<div class="main-bg" data-if="mainShown">
+			<div class="inner-halo"></div>
+			<div class="inner-plate"></div>
+		</div>
+		<div class="outer-bg" data-if="outerShown">
+			<div class="halo"></div>
+			<div class="plate"></div>
+			<div class="orbit orbit-outer"></div>
+		</div>
 		<div class="orbit orbit-inner"></div>
 		<div class="root-wheel" id="root-wheel">
-			<div class="sector pos-0" data-if="rootVisible0">
+			<div class="sector root-pos-0" data-if="rootVisible0" data-class-inactive="rootInactive0">
 				<div class="sector-active" data-if="rootActive0"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon0" /></div>
 				<div class="sector-text">
@@ -18,7 +24,7 @@
 					<div class="sector-desc">{{ rootDesc0 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-1" data-if="rootVisible1">
+			<div class="sector root-pos-1" data-if="rootVisible1" data-class-inactive="rootInactive1">
 				<div class="sector-active" data-if="rootActive1"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon1" /></div>
 				<div class="sector-text">
@@ -26,7 +32,7 @@
 					<div class="sector-desc">{{ rootDesc1 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-2" data-if="rootVisible2">
+			<div class="sector root-pos-2" data-if="rootVisible2" data-class-inactive="rootInactive2">
 				<div class="sector-active" data-if="rootActive2"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon2" /></div>
 				<div class="sector-text">
@@ -34,7 +40,7 @@
 					<div class="sector-desc">{{ rootDesc2 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-3" data-if="rootVisible3">
+			<div class="sector root-pos-3" data-if="rootVisible3" data-class-inactive="rootInactive3">
 				<div class="sector-active" data-if="rootActive3"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon3" /></div>
 				<div class="sector-text">
@@ -42,7 +48,7 @@
 					<div class="sector-desc">{{ rootDesc3 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-4" data-if="rootVisible4">
+			<div class="sector root-pos-4" data-if="rootVisible4" data-class-inactive="rootInactive4">
 				<div class="sector-active" data-if="rootActive4"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon4" /></div>
 				<div class="sector-text">
@@ -50,7 +56,7 @@
 					<div class="sector-desc">{{ rootDesc4 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-5" data-if="rootVisible5">
+			<div class="sector root-pos-5" data-if="rootVisible5" data-class-inactive="rootInactive5">
 				<div class="sector-active" data-if="rootActive5"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon5" /></div>
 				<div class="sector-text">
@@ -58,7 +64,7 @@
 					<div class="sector-desc">{{ rootDesc5 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-6" data-if="rootVisible6">
+			<div class="sector root-pos-6" data-if="rootVisible6" data-class-inactive="rootInactive6">
 				<div class="sector-active" data-if="rootActive6"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon6" /></div>
 				<div class="sector-text">
@@ -66,7 +72,7 @@
 					<div class="sector-desc">{{ rootDesc6 }}</div>
 				</div>
 			</div>
-			<div class="sector pos-7" data-if="rootVisible7">
+			<div class="sector root-pos-7" data-if="rootVisible7" data-class-inactive="rootInactive7">
 				<div class="sector-active" data-if="rootActive7"></div>
 				<div class="sector-icon-wrap"><img class="sector-icon" data-attr-src="rootIcon7" /></div>
 				<div class="sector-text">
@@ -75,7 +81,142 @@
 				</div>
 			</div>
 		</div>
-		<div class="cursor" id="cursor"></div>
+		<div class="outer-wheel" id="outer-wheel">
+			<div class="outer-card outer-pos-0" data-if="outerVisible0">
+				<div class="outer-active" data-if="outerActive0"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon0" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel0 }}</div>
+					<div class="outer-desc">{{ outerDesc0 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-1" data-if="outerVisible1">
+				<div class="outer-active" data-if="outerActive1"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon1" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel1 }}</div>
+					<div class="outer-desc">{{ outerDesc1 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-2" data-if="outerVisible2">
+				<div class="outer-active" data-if="outerActive2"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon2" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel2 }}</div>
+					<div class="outer-desc">{{ outerDesc2 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-3" data-if="outerVisible3">
+				<div class="outer-active" data-if="outerActive3"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon3" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel3 }}</div>
+					<div class="outer-desc">{{ outerDesc3 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-4" data-if="outerVisible4">
+				<div class="outer-active" data-if="outerActive4"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon4" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel4 }}</div>
+					<div class="outer-desc">{{ outerDesc4 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-5" data-if="outerVisible5">
+				<div class="outer-active" data-if="outerActive5"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon5" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel5 }}</div>
+					<div class="outer-desc">{{ outerDesc5 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-6" data-if="outerVisible6">
+				<div class="outer-active" data-if="outerActive6"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon6" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel6 }}</div>
+					<div class="outer-desc">{{ outerDesc6 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-7" data-if="outerVisible7">
+				<div class="outer-active" data-if="outerActive7"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon7" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel7 }}</div>
+					<div class="outer-desc">{{ outerDesc7 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-8" data-if="outerVisible8">
+				<div class="outer-active" data-if="outerActive8"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon8" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel8 }}</div>
+					<div class="outer-desc">{{ outerDesc8 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-9" data-if="outerVisible9">
+				<div class="outer-active" data-if="outerActive9"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon9" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel9 }}</div>
+					<div class="outer-desc">{{ outerDesc9 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-10" data-if="outerVisible10">
+				<div class="outer-active" data-if="outerActive10"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon10" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel10 }}</div>
+					<div class="outer-desc">{{ outerDesc10 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-11" data-if="outerVisible11">
+				<div class="outer-active" data-if="outerActive11"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon11" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel11 }}</div>
+					<div class="outer-desc">{{ outerDesc11 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-12" data-if="outerVisible12">
+				<div class="outer-active" data-if="outerActive12"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon12" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel12 }}</div>
+					<div class="outer-desc">{{ outerDesc12 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-13" data-if="outerVisible13">
+				<div class="outer-active" data-if="outerActive13"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon13" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel13 }}</div>
+					<div class="outer-desc">{{ outerDesc13 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-14" data-if="outerVisible14">
+				<div class="outer-active" data-if="outerActive14"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon14" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel14 }}</div>
+					<div class="outer-desc">{{ outerDesc14 }}</div>
+				</div>
+			</div>
+			<div class="outer-card outer-pos-15" data-if="outerVisible15">
+				<div class="outer-active" data-if="outerActive15"></div>
+				<div class="outer-icon-wrap"><img class="outer-icon" data-attr-src="outerIcon15" /></div>
+				<div class="outer-text">
+					<div class="outer-label">{{ outerLabel15 }}</div>
+					<div class="outer-desc">{{ outerDesc15 }}</div>
+				</div>
+			</div>
+		</div>
+		<div class="cursor" id="cursor">
+			<div class="cursor-halo"></div>
+			<div class="cursor-outer"></div>
+			<div class="cursor-inner"></div>
+			<div class="cursor-core"></div>
+		</div>
 		<div class="center">
 			<div class="center-eyebrow">VRC PANEL</div>
 			<div class="center-label">{{ centerLabel }}</div>

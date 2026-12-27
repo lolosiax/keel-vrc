@@ -23,6 +23,7 @@ import kotlinx.serialization.Serializable
  * @property dashboardView VR 悬浮窗画面来源：`webview`（默认）显示 Keel WebView 控制面板画面，`native` 使用内置 RmlUi 面板
  * @property wheelLayout 轮盘扇区里的注册表项 id 顺序（0=右，逆时针）；空列表表示按默认可见项自动排布
  * @property wheelIcons 按注册表项 id 覆盖图标：内置图标名（如 `mute` / `bi-mic-mute`）或 32 位 TGA 绝对路径
+ * @property wheelBoundaryStrength 主菜单 / 子菜单边界坡强度倍率（1 = 无坡，越大跨层越费力；临时调试项）
  * @property oscRoutes OSC 转发路由表
  */
 @Serializable
@@ -33,6 +34,7 @@ data class VrcPanelSettings(
     val dashboardView: String = "webview",
     val wheelLayout: List<String> = emptyList(),
     val wheelIcons: Map<String, String> = emptyMap(),
+    val wheelBoundaryStrength: Int = 8,
     val fontPath: String = "",
     val oscHost: String = "127.0.0.1",
     val oscPort: Int = 9000,

@@ -38,11 +38,52 @@ constexpr const char* kWheelOverlayKey = "moe.lolosia.vrcpanel.wheel";
 constexpr float kWheelWidthMeters = 0.54f;
 constexpr float kWheelForwardMeters = 0.62f;
 constexpr float kWheelUpOffsetMeters = -0.02f;
-constexpr float kWheelDeadzoneMeters = 0.06f;
 constexpr float kWheelMaxRadiusMeters = 0.15f;
-constexpr float kWheelAimGainMeters = 0.16f;
-constexpr float kWheelCursorMaxRadiusPx = 120.0f;
-constexpr float kWheelCursorHalfPx = 11.0f;
+constexpr float kWheelCursorHalfPx = 12.0f;
+// 层间边界坡：同一层内光标位置与手部位移成严格线性比例（cursor = center + k * hand_delta），
+// 只在主菜单层与子菜单层之间的环带压低增益。层内增益 g 由边界坡倍率决定：总行程固定，
+// 倍率越大跨层需要的手部位移越多。主菜单层从圆心开始线性，不设手部死区，选区由光标半径决定。
+constexpr float kWheelInnerLayerEdgePx = 215.0f;
+constexpr float kWheelOuterLayerStartPx = 255.0f;
+constexpr float kWheelCursorOuterMaxPx = 336.0f;
+constexpr float kWheelOuterBarrierPx = kWheelOuterLayerStartPx - kWheelInnerLayerEdgePx;
+constexpr float kWheelBoundaryStrengthMin = 1.0f;
+constexpr float kWheelBoundaryStrengthMax = 20.0f;
+constexpr float kWheelBoundaryStrengthDefault = 8.0f;
+constexpr float kWheelCursorSmoothTau = 0.015f;
+constexpr float kWheelCursorInnerVisibleMaxPx = kWheelInnerLayerEdgePx;
+
+struct WheelFieldMetrics {
+    float factor = kWheelBoundaryStrengthDefault; // 边界坡倍率 = 层内增益 / 边界增益
+    float layer_gain = 0.0f;                      // 层内增益 px / 归一化行程
+    float inner_end_norm = 0.0f;                  // 主菜单层外缘
+    float crest_norm = 0.0f;                      // 边界坡顶（进入子菜单阈值）
+
+    float radius_at(float norm) const {
+        if (norm <= 0.0f) return 0.0f;
+        if (norm <= inner_end_norm) return norm * layer_gain;
+        const float barrier_gain = layer_gain / factor;
+        if (norm <= crest_norm) {
+            return kWheelInnerLayerEdgePx + (norm - inner_end_norm) * barrier_gain;
+        }
+        return kWheelOuterLayerStartPx + (norm - crest_norm) * layer_gain;
+    }
+};
+
+WheelFieldMetrics MakeWheelFieldMetrics(float strength) {
+    const float factor = std::clamp(strength, kWheelBoundaryStrengthMin, kWheelBoundaryStrengthMax);
+    const float layer_visual_px = kWheelInnerLayerEdgePx + (kWheelCursorOuterMaxPx - kWheelOuterLayerStartPx);
+    // 归一化行程上限为 1.0（0.15m），全部用于主菜单层 / 边界坡 / 子菜单层。
+    WheelFieldMetrics metrics;
+    metrics.factor = factor;
+    metrics.layer_gain = layer_visual_px + kWheelOuterBarrierPx * factor;
+    metrics.inner_end_norm = kWheelInnerLayerEdgePx / metrics.layer_gain;
+    metrics.crest_norm = (kWheelInnerLayerEdgePx + kWheelOuterBarrierPx * factor) / metrics.layer_gain;
+    return metrics;
+}
+// 选区死区按光标显示半径判定：光标必须越过中心空白区、到达主按钮环才触发菜单项，避免光标还在中心就误触。
+constexpr float kWheelSelectEnterRadiusPx = 165.0f;
+constexpr float kWheelSelectExitRadiusPx = 120.0f;
 constexpr const wchar_t* kWheelActionsDirName = L"openvr";
 constexpr const wchar_t* kWheelManifestName = L"vrcp_actions.json";
 constexpr const wchar_t* kWheelBindingsName = L"vrcp_bindings_oculus_touch.json";
@@ -59,6 +100,11 @@ constexpr const char* kActionManifestJson = R"JSON({
       "name": "/actions/vrcp/in/OpenWheel",
       "type": "boolean",
       "requirement": "optional"
+    },
+    {
+      "name": "/actions/vrcp/in/OpenWheelTouch",
+      "type": "boolean",
+      "requirement": "optional"
     }
   ],
   "action_sets": [
@@ -72,7 +118,8 @@ constexpr const char* kActionManifestJson = R"JSON({
       "language_tag": "en_US",
       "vrcp": "VRC Panel",
       "/actions/vrcp": "VRC Panel",
-      "/actions/vrcp/in/OpenWheel": "按住打开轮盘"
+      "/actions/vrcp/in/OpenWheel": "按住打开轮盘",
+      "/actions/vrcp/in/OpenWheelTouch": "轮盘按钮触摸状态"
     }
   ]
 })JSON";
@@ -87,6 +134,15 @@ constexpr const char* kBindingsOculusTouchJson = R"JSON({
           "inputs": {
             "click": {
               "output": "/actions/vrcp/in/OpenWheel"
+            }
+          }
+        },
+        {
+          "path": "/user/hand/left/input/x/touch",
+          "mode": "button",
+          "inputs": {
+            "click": {
+              "output": "/actions/vrcp/in/OpenWheelTouch"
             }
           }
         }
@@ -744,6 +800,7 @@ struct OverlayResources {
 
     vr::VRActionSetHandle_t wheel_action_set = vr::k_ulInvalidActionSetHandle;
     vr::VRActionHandle_t wheel_action = vr::k_ulInvalidActionHandle;
+    vr::VRActionHandle_t wheel_touch_action = vr::k_ulInvalidActionHandle;
     vr::VROverlayHandle_t wheel_overlay = vr::k_ulOverlayHandleInvalid;
     ID3D11Texture2D* wheel_texture = nullptr;
     ID3D11RenderTargetView* wheel_rtv = nullptr;
@@ -753,14 +810,20 @@ struct OverlayResources {
     // 轮盘状态机：Idle / RootHold 主轮盘按住 / SubActive 粘滞子轮盘
     int wheel_mode = 0;
     int wheel_root_slot = -1;
+    int wheel_outer_slot = -1;
+    int wheel_submenu_parent = -1;
+    bool wheel_submenu_latched = false;
+    bool wheel_sticky = false;
+    bool wheel_outer_engaged = false;
+    std::string wheel_sticky_id;
+    bool wheel_touch_seen = false;
+    bool wheel_touch_prev = false;
     bool wheel_action_prev = false;
     Vec3f wheel_ctrl_origin = {};
     Vec3f wheel_axis_right = {};
     Vec3f wheel_axis_up = {};
-    float wheel_press_aim_x = 0.0f;
-    float wheel_press_aim_y = 0.0f;
-    float wheel_cursor_center_x = 256.0f;
-    float wheel_cursor_center_y = 256.0f;
+    float wheel_cursor_center_x = vrcp::kWheelCenterPx;
+    float wheel_cursor_center_y = vrcp::kWheelCenterPx;
     bool wheel_last_state = false;
 
     std::map<std::string, std::unique_ptr<SurfaceRuntime>> surfaces;
@@ -1176,6 +1239,7 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             const vr::EVRInputError manifest_error = res.input->SetActionManifestPath(WideToUtf8(manifest_path).c_str());
             const vr::EVRInputError set_error = res.input->GetActionSetHandle("/actions/vrcp", &res.wheel_action_set);
             const vr::EVRInputError action_error = res.input->GetActionHandle("/actions/vrcp/in/OpenWheel", &res.wheel_action);
+            res.input->GetActionHandle("/actions/vrcp/in/OpenWheelTouch", &res.wheel_touch_action);
             char line[256] = {};
             snprintf(line, sizeof(line), "OpenVR Input 初始化：manifest=%d set=%d action=%d files=%d/%d",
                      static_cast<int>(manifest_error), static_cast<int>(set_error), static_cast<int>(action_error),
@@ -1515,12 +1579,18 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
     submit_texture();
 
     if (res.wheel_ready && dump_frames) {
-        res.session.SetWheelRootSector(1);
-        res.session.SetWheelCursorPx(kWheelCenterPx + kWheelCursorMaxRadiusPx - kWheelCursorHalfPx,
-                                     kWheelCenterPx - kWheelCursorHalfPx);
+        // 预览根层 + 翻译子菜单锁定态：主项 3（左上）正对槽位为外层 6，指针停在该默认动作项上。
+        res.session.SetWheelRootSector(3);
+        res.session.SetWheelSubmenuLatched(true);
+        res.session.SetWheelOuterSector(6);
+        const float kOuterPreviewCx = kWheelCenterPx + kWheelOuterRadiusPx * (-0.70710678f);
+        const float kOuterPreviewCy = kWheelCenterPx - kWheelOuterRadiusPx * 0.70710678f;
+        res.session.SetWheelCursorPx(kOuterPreviewCx - kWheelCursorHalfPx, kOuterPreviewCy - kWheelCursorHalfPx);
         submit_wheel_texture();
         DumpTextureBmp(res.device, res.device_context, res.wheel_texture, vrcp::kWheelSize, vrcp::kWheelSize,
                        Utf8ToWide(data_dir) + L"\\overlay-wheel-root-preview.bmp");
+        res.session.SetWheelSubmenuLatched(false);
+        res.session.SetWheelOuterSector(-1);
         res.session.SetWheelRootSector(-1);
         res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
         submit_wheel_texture();
@@ -1764,16 +1834,13 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             res.system->TriggerHapticPulse(index, 0, 2500);
         }
     };
-    auto wheel_server_sector = [&](float dx, float dy) -> int {
-        const float distance_value = std::sqrt(dx * dx + dy * dy);
-        if (distance_value < kWheelDeadzoneMeters) return -1;
+    auto wheel_sector_index = [&](float dx, float dy, float step_deg, int count) -> int {
         const double degrees = std::atan2(static_cast<double>(dy), static_cast<double>(dx)) * 180.0 / 3.14159265358979323846;
-        int index = static_cast<int>(std::lround(degrees / 45.0));
-        index = ((index % vrcp::kWheelSectorCount) + vrcp::kWheelSectorCount) % vrcp::kWheelSectorCount;
-        // 空扇区留白：不参与高亮、确认与震动
-        if (!vrcp::WheelSlotAt(index).Present()) return -1;
+        int index = static_cast<int>(std::lround(degrees / step_deg));
+        index = ((index % count) + count) % count;
         return index;
     };
+    double last_wheel_cursor_time = 0.0;
     auto process_wheel_input = [&]() {
         if (!res.wheel_ready || res.input == nullptr) return;
         vr::VRActiveActionSet_t active_set = {};
@@ -1785,9 +1852,16 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
         const vr::EVRInputError action_error =
             res.input->GetDigitalActionData(res.wheel_action, &action_data, sizeof(action_data), vr::k_ulInvalidInputValueHandle);
         const bool held = action_error == vr::VRInputError_None && action_data.bActive && action_data.bState;
-        if (held != res.wheel_last_state) {
-            res.wheel_last_state = held;
+        bool touch = false;
+        if (res.wheel_touch_action != vr::k_ulInvalidActionHandle) {
+            vr::InputDigitalActionData_t touch_data = {};
+            if (res.input->GetDigitalActionData(res.wheel_touch_action, &touch_data, sizeof(touch_data),
+                                                vr::k_ulInvalidInputValueHandle) == vr::VRInputError_None &&
+                touch_data.bActive && touch_data.bState) {
+                touch = true;
+            }
         }
+        if (touch) res.wheel_touch_seen = true;
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount] = {};
         auto sample_poses = [&]() {
             if (res.system != nullptr) {
@@ -1841,45 +1915,59 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
             if (res.wheel_overlay != vr::k_ulOverlayHandleInvalid) res.overlay->HideOverlay(res.wheel_overlay);
             res.wheel_visible = false;
         };
+        auto reset_wheel_state = [&]() {
+            res.session.SetWheelSubmenuLatched(false);
+            res.session.SetWheelOuterSector(-1);
+            res.session.SetWheelRootSector(-1);
+            res.wheel_root_slot = -1;
+            res.wheel_outer_slot = -1;
+            res.wheel_submenu_parent = -1;
+            res.wheel_submenu_latched = false;
+            res.wheel_sticky = false;
+            res.wheel_outer_engaged = false;
+            res.wheel_sticky_id.clear();
+        };
+        auto close_wheel = [&](const char* reason) {
+            reset_wheel_state();
+            hide_wheel();
+            res.wheel_mode = 0;
+            if (reason != nullptr && *reason != '\0') trace.Write(reason);
+        };
         const bool press_edge = held && !res.wheel_action_prev;
         const bool release_edge = !held && res.wheel_action_prev;
 
-        if (press_edge) {
-            if (res.wheel_mode == 0) {
-                sample_poses();
-                Vec3f hmd_pos, hmd_right, hmd_up, hmd_forward;
-                Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
-                const bool hmd_ok = read_pose(static_cast<int>(vr::k_unTrackedDeviceIndex_Hmd), hmd_pos, hmd_right, hmd_up, hmd_forward);
-                const bool ctrl_ok = read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward);
-                if (hmd_ok && ctrl_ok) {
-                    Vec3f basis_right, basis_up, basis_forward;
-                    YawOnlyBasis(poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking, basis_right, basis_up, basis_forward);
-                    res.wheel_ctrl_origin = ctrl_pos;
-                    res.wheel_axis_right = basis_right;
-                    res.wheel_axis_up = basis_up;
-                    res.wheel_press_aim_x = Dot(ctrl_forward, basis_right);
-                    res.wheel_press_aim_y = Dot(ctrl_forward, basis_up);
-                    res.wheel_root_slot = -1;
-                    res.wheel_cursor_center_x = kWheelCenterPx;
-                    res.wheel_cursor_center_y = kWheelCenterPx;
-                    res.session.SetWheelRootSector(-1);
-                    res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
-                    res.wheel_mode = 1;
-                    show_wheel();
-                    trace.Write("轮盘展开");
-                } else {
-                    trace.Write("轮盘未展开：手柄或头显姿态无效");
-                }
+        if (press_edge && res.wheel_mode == 0) {
+            sample_poses();
+            Vec3f hmd_pos, hmd_right, hmd_up, hmd_forward;
+            Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
+            const bool hmd_ok = read_pose(static_cast<int>(vr::k_unTrackedDeviceIndex_Hmd), hmd_pos, hmd_right, hmd_up, hmd_forward);
+            const bool ctrl_ok = read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward);
+            if (hmd_ok && ctrl_ok) {
+                Vec3f basis_right, basis_up, basis_forward;
+                YawOnlyBasis(poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking, basis_right, basis_up, basis_forward);
+                reset_wheel_state();
+                res.wheel_ctrl_origin = ctrl_pos;
+                res.wheel_axis_right = basis_right;
+                res.wheel_axis_up = basis_up;
+                res.wheel_cursor_center_x = kWheelCenterPx;
+                res.wheel_cursor_center_y = kWheelCenterPx;
+                last_wheel_cursor_time = res.system_interface.GetElapsedTime();
+                res.session.SetWheelCursorPx(kWheelCenterPx - kWheelCursorHalfPx, kWheelCenterPx - kWheelCursorHalfPx);
+                res.wheel_mode = 1;
+                show_wheel();
+                trace.Write("轮盘展开");
+            } else {
+                trace.Write("轮盘未展开：手柄或头显姿态无效");
             }
         }
 
-        if (held && res.wheel_mode == 1) {
+        if (res.wheel_mode == 1 && (held || res.wheel_sticky)) {
             sample_poses();
             Vec3f ctrl_pos, ctrl_right, ctrl_up, ctrl_forward;
-            int sector = -1;
             float normalized_x = 0.0f;
             float normalized_y = 0.0f;
-            if (read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward)) {
+            bool pose_ok = read_pose(left_controller_index(), ctrl_pos, ctrl_right, ctrl_up, ctrl_forward);
+            if (pose_ok) {
                 Vec3f delta = {ctrl_pos.x - res.wheel_ctrl_origin.x, ctrl_pos.y - res.wheel_ctrl_origin.y,
                                ctrl_pos.z - res.wheel_ctrl_origin.z};
                 float dx = Dot(delta, res.wheel_axis_right);
@@ -1893,8 +1981,6 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
                     res.wheel_ctrl_origin.y = ctrl_pos.y - delta.y * clamp_scale;
                     res.wheel_ctrl_origin.z = ctrl_pos.z - delta.z * clamp_scale;
                 }
-                dx += (Dot(ctrl_forward, res.wheel_axis_right) - res.wheel_press_aim_x) * kWheelAimGainMeters;
-                dy += (Dot(ctrl_forward, res.wheel_axis_up) - res.wheel_press_aim_y) * kWheelAimGainMeters;
                 const float result_distance = std::sqrt(dx * dx + dy * dy);
                 if (result_distance > kWheelMaxRadiusMeters) {
                     const float clamp_scale = kWheelMaxRadiusMeters / result_distance;
@@ -1903,39 +1989,204 @@ int32_t RunOverlayInternal(const vrcp_config& config) {
                 }
                 normalized_x = dx / kWheelMaxRadiusMeters;
                 normalized_y = dy / kWheelMaxRadiusMeters;
-                sector = wheel_server_sector(dx, dy);
+
+                const float norm = std::sqrt(normalized_x * normalized_x + normalized_y * normalized_y);
+                const float boundary_strength = static_cast<float>(vrcp::Shared().wheel_boundary_strength.load());
+                const WheelFieldMetrics field = MakeWheelFieldMetrics(boundary_strength);
+                const float mapped_radius = field.radius_at(norm);
+                // 以光标实际显示半径判定选区，回退时留滞回，避免光标还在中心就高亮菜单项。
+                const bool had_selection = res.wheel_root_slot >= 0 || res.wheel_submenu_latched || res.wheel_sticky;
+                const float select_threshold = had_selection ? kWheelSelectExitRadiusPx : kWheelSelectEnterRadiusPx;
+                const bool select_zone = mapped_radius >= select_threshold;
+                const int sector45 = select_zone ? wheel_sector_index(dx, dy, 45.0f, vrcp::kWheelSectorCount) : -1;
+                const int sector225 = select_zone ? wheel_sector_index(dx, dy, 22.5f, vrcp::kWheelOuterSlotCount) : -1;
+                int candidate_root = res.wheel_root_slot >= 0 ? res.wheel_root_slot : sector45;
+                if (sector45 >= 0 && vrcp::WheelSlotAt(sector45).has_submenu) candidate_root = sector45;
+                const bool candidate_submenu = candidate_root >= 0 && candidate_root < vrcp::kWheelSectorCount &&
+                    vrcp::WheelSlotAt(candidate_root).has_submenu;
+                const bool can_outer = select_zone &&
+                    (res.wheel_submenu_latched || res.wheel_sticky || res.wheel_submenu_parent >= 0 || candidate_submenu);
+                const float outer_release_norm = field.crest_norm - 6.0f * field.factor / field.layer_gain;
+                if (!can_outer) {
+                    res.wheel_outer_engaged = false;
+                } else if (res.wheel_outer_engaged) {
+                    if (norm <= outer_release_norm) res.wheel_outer_engaged = false;
+                } else if (norm >= field.crest_norm) {
+                    res.wheel_outer_engaged = true;
+                }
+                const bool outer_zone = res.wheel_outer_engaged && select_zone;
+
+                bool changed = false;
+                if (res.wheel_sticky) {
+                    std::string hover_id;
+                    int hover_outer = -1;
+                    int hover_root = res.wheel_root_slot;
+                    if (select_zone) {
+                        if (outer_zone && res.wheel_submenu_parent >= 0) {
+                            const vrcp::WheelSlotDef* def = vrcp::WheelOuterSlotAt(res.wheel_submenu_parent, sector225);
+                            if (def != nullptr && def->Present()) {
+                                hover_id = def->id;
+                                hover_outer = sector225;
+                                hover_root = res.wheel_submenu_parent;
+                            }
+                        } else if (!outer_zone) {
+                            const vrcp::WheelSlotDef& def = vrcp::WheelSlotAt(sector45);
+                            if (def.Present()) {
+                                hover_id = def.id;
+                                hover_outer = -1;
+                                hover_root = sector45;
+                            }
+                        }
+                    }
+                    if (hover_id != res.wheel_sticky_id) {
+                        close_wheel("轮盘关闭（离开多点击按钮）");
+                    } else {
+                        if (hover_root != res.wheel_root_slot) {
+                            res.wheel_root_slot = hover_root;
+                            changed |= res.session.SetWheelRootSector(hover_root);
+                        }
+                        if (hover_outer != res.wheel_outer_slot) {
+                            res.wheel_outer_slot = hover_outer;
+                            changed |= res.session.SetWheelOuterSector(hover_outer);
+                        }
+                    }
+                } else if (held) {
+                    if (!select_zone) {
+                        if (res.wheel_submenu_latched) {
+                            res.wheel_submenu_latched = false;
+                            res.session.SetWheelSubmenuLatched(false);
+                            res.wheel_submenu_parent = -1;
+                            res.wheel_outer_slot = -1;
+                            res.wheel_root_slot = -1;
+                            changed |= res.session.SetWheelRootSector(-1);
+                        } else if (res.wheel_root_slot != -1) {
+                            res.wheel_root_slot = -1;
+                            res.wheel_outer_slot = -1;
+                            changed |= res.session.SetWheelRootSector(-1);
+                        }
+                    } else if (outer_zone) {
+                        int parent = res.wheel_submenu_parent >= 0 ? res.wheel_submenu_parent : res.wheel_root_slot;
+                        if (parent < 0 && sector45 >= 0 && vrcp::WheelSlotAt(sector45).has_submenu) parent = sector45;
+                        if (parent >= 0 && parent < vrcp::kWheelSectorCount && vrcp::WheelSlotAt(parent).has_submenu) {
+                            if (res.wheel_root_slot != parent) {
+                                res.wheel_root_slot = parent;
+                                res.wheel_outer_slot = -1;
+                                changed |= res.session.SetWheelRootSector(parent);
+                            }
+                            if (!res.wheel_submenu_latched) {
+                                res.wheel_submenu_latched = true;
+                                res.wheel_submenu_parent = parent;
+                                changed |= res.session.SetWheelSubmenuLatched(true);
+                                pulse_haptic();
+                            }
+                            const vrcp::WheelSlotDef* def = vrcp::WheelOuterSlotAt(parent, sector225);
+                            const int outer = (def != nullptr && def->Present()) ? sector225 : -1;
+                            if (outer != res.wheel_outer_slot) {
+                                res.wheel_outer_slot = outer;
+                                changed |= res.session.SetWheelOuterSector(outer);
+                                if (outer >= 0) pulse_haptic();
+                            }
+                        } else if (res.wheel_outer_slot != -1) {
+                            res.wheel_outer_slot = -1;
+                            changed |= res.session.SetWheelOuterSector(-1);
+                        }
+                    } else if (res.wheel_submenu_latched) {
+                        if (res.wheel_outer_slot != -1) {
+                            res.wheel_outer_slot = -1;
+                            changed |= res.session.SetWheelOuterSector(-1);
+                        }
+                    } else {
+                        int sector = sector45;
+                        if (sector >= 0 && !vrcp::WheelSlotAt(sector).Present()) sector = -1;
+                        if (sector != res.wheel_root_slot) {
+                            res.wheel_root_slot = sector;
+                            res.wheel_outer_slot = -1;
+                            changed |= res.session.SetWheelRootSector(sector);
+                            if (sector >= 0) pulse_haptic();
+                        }
+                    }
+                }
+                if (res.wheel_mode == 1) {
+                    const bool submenu_shown_now = res.wheel_submenu_latched ||
+                        (res.wheel_root_slot >= 0 && vrcp::WheelSlotAt(res.wheel_root_slot).has_submenu);
+                    const float visible_max = submenu_shown_now ? kWheelCursorOuterMaxPx : kWheelCursorInnerVisibleMaxPx;
+                    float target_x = kWheelCenterPx;
+                    float target_y = kWheelCenterPx;
+                    if (mapped_radius > 1e-3f && norm > 1e-4f) {
+                        const float radius = std::min(mapped_radius, visible_max);
+                        const float dir_x = normalized_x / norm;
+                        const float dir_y = normalized_y / norm;
+                        target_x = kWheelCenterPx + dir_x * radius;
+                        target_y = kWheelCenterPx - dir_y * radius;
+                    }
+                    const double now_input = res.system_interface.GetElapsedTime();
+                    const float dt = static_cast<float>(std::clamp(now_input - last_wheel_cursor_time, 0.0, 0.1));
+                    last_wheel_cursor_time = now_input;
+                    const float alpha = dt > 0.0f ? 1.0f - std::exp(-dt / kWheelCursorSmoothTau) : 1.0f;
+                    float visual_x = res.wheel_cursor_center_x + (target_x - res.wheel_cursor_center_x) * alpha;
+                    float visual_y = res.wheel_cursor_center_y + (target_y - res.wheel_cursor_center_y) * alpha;
+                    const float rx = visual_x - kWheelCenterPx;
+                    const float ry = visual_y - kWheelCenterPx;
+                    const float visual_radius = std::sqrt(rx * rx + ry * ry);
+                    if (visual_radius > visible_max) {
+                        const float scale = visible_max / visual_radius;
+                        visual_x = kWheelCenterPx + rx * scale;
+                        visual_y = kWheelCenterPx + ry * scale;
+                    }
+                    res.wheel_cursor_center_x = visual_x;
+                    res.wheel_cursor_center_y = visual_y;
+                    changed |= res.session.SetWheelCursorPx(visual_x - kWheelCursorHalfPx, visual_y - kWheelCursorHalfPx);
+                }
+                if (changed && res.wheel_mode == 1) submit_wheel_texture();
             }
-            bool changed = false;
-            res.wheel_cursor_center_x = kWheelCenterPx + normalized_x * kWheelCursorMaxRadiusPx;
-            res.wheel_cursor_center_y = kWheelCenterPx - normalized_y * kWheelCursorMaxRadiusPx;
-            changed |= res.session.SetWheelCursorPx(res.wheel_cursor_center_x - kWheelCursorHalfPx,
-                                                   res.wheel_cursor_center_y - kWheelCursorHalfPx);
-            if (sector != res.wheel_root_slot) {
-                res.wheel_root_slot = sector;
-                changed |= res.session.SetWheelRootSector(sector);
-                if (sector >= 0) pulse_haptic();
-            }
-            if (changed) submit_wheel_texture();
         }
 
-        if (release_edge) {
-            if (res.wheel_mode == 1) {
-                const int sector = res.wheel_root_slot;
-                res.session.SetWheelRootSector(-1);
-                if (sector >= 0) {
-                    const vrcp::WheelSlotDef& slot = vrcp::WheelSlotAt(sector);
-                    if (slot.Present() && !slot.action.empty()) {
-                        trace.Write("轮盘选择：" + slot.label + " → " + slot.action +
-                                    (slot.arg.empty() ? "" : "(" + slot.arg + ")"));
-                        vrcp::DispatchPanelAction(slot.action, slot.arg);
+        if (release_edge && res.wheel_mode == 1) {
+            if (res.wheel_sticky) {
+                const vrcp::WheelSlotDef* item = nullptr;
+                if (res.wheel_outer_slot >= 0 && res.wheel_submenu_parent >= 0) {
+                    item = vrcp::WheelOuterSlotAt(res.wheel_submenu_parent, res.wheel_outer_slot);
+                } else if (res.wheel_root_slot >= 0) {
+                    item = &vrcp::WheelSlotAt(res.wheel_root_slot);
+                }
+                if (item != nullptr && item->Present() && !item->action.empty()) {
+                    const std::string label = item->label;
+                    const std::string action = item->action;
+                    const std::string arg = item->arg;
+                    trace.Write("轮盘多点击触发：" + label + " → " + action + (arg.empty() ? "" : "(" + arg + ")"));
+                    vrcp::DispatchPanelAction(action, arg);
+                }
+            } else {
+                const vrcp::WheelSlotDef* item = nullptr;
+                if (res.wheel_outer_slot >= 0 && res.wheel_submenu_parent >= 0) {
+                    item = vrcp::WheelOuterSlotAt(res.wheel_submenu_parent, res.wheel_outer_slot);
+                }
+                if (item == nullptr && res.wheel_root_slot >= 0) {
+                    item = &vrcp::WheelSlotAt(res.wheel_root_slot);
+                }
+                if (item != nullptr && item->Present() && !item->action.empty()) {
+                    const std::string label = item->label;
+                    const std::string action = item->action;
+                    const std::string arg = item->arg;
+                    trace.Write("轮盘选择：" + label + " → " + action + (arg.empty() ? "" : "(" + arg + ")"));
+                    if (item->IsMulti()) {
+                        res.wheel_sticky = true;
+                        res.wheel_sticky_id = item->id;
+                        vrcp::DispatchPanelAction(action, arg);
+                        trace.Write("轮盘多点击触发（保持打开）：" + label);
+                    } else {
+                        vrcp::DispatchPanelAction(action, arg);
+                        close_wheel(nullptr);
                     }
                 } else {
-                    trace.Write("轮盘取消（死区或空扇区）");
+                    close_wheel("轮盘取消（死区或空扇区）");
                 }
-                hide_wheel();
-                res.wheel_mode = 0;
             }
         }
+        if (res.wheel_mode == 1 && res.wheel_touch_seen && res.wheel_touch_prev && !touch && !held) {
+            close_wheel("轮盘关闭（手离开 X 键）");
+        }
+        res.wheel_touch_prev = touch;
         res.wheel_action_prev = held;
     };
 

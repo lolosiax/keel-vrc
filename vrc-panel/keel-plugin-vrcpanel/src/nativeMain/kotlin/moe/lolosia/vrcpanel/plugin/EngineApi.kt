@@ -9,10 +9,12 @@ import platform.windows.GetProcAddress
 import platform.windows.HMODULE
 import platform.windows.LoadLibraryExW
 import vrcp.VRCP_SCALAR_STRING
+import vrcp.VRCP_WHEEL_CHILD_MAX
 import vrcp.VRCP_WHEEL_SLOT_COUNT
 import vrcp.vrcp_config
 import vrcp.vrcp_instance_row
 import vrcp.vrcp_surface_desc
+import vrcp.vrcp_wheel_child
 import vrcp.vrcp_wheel_slot
 
 @Volatile
@@ -73,6 +75,20 @@ internal class EngineApi private constructor(private val module: HMODULE) {
     )
 
     data class WheelSlot(
+        val id: String = "",
+        val label: String = "",
+        val description: String = "",
+        val icon: String = "",
+        val action: String = "",
+        val arg: String = "",
+        val kind: Int = 0,
+        val hasSubmenu: Boolean = false,
+    )
+
+    data class WheelChild(
+        val parentSlot: Int = 0,
+        val offset: Int = 0,
+        val kind: Int = 0,
         val id: String = "",
         val label: String = "",
         val description: String = "",
@@ -140,6 +156,10 @@ internal class EngineApi private constructor(private val module: HMODULE) {
         GetProcAddress(module, "vrcp_surface_simulate_touch")?.reinterpret()
     private val wheelSetSlotsFn: CPointer<CFunction<(CPointer<vrcp_wheel_slot>?, Int) -> Int>>? =
         GetProcAddress(module, "vrcp_wheel_set_slots")?.reinterpret()
+    private val wheelSetChildrenFn: CPointer<CFunction<(CPointer<vrcp_wheel_child>?, Int) -> Int>>? =
+        GetProcAddress(module, "vrcp_wheel_set_children")?.reinterpret()
+    private val wheelSetBoundaryStrengthFn: CPointer<CFunction<(Double) -> Int>>? =
+        GetProcAddress(module, "vrcp_wheel_set_boundary_strength")?.reinterpret()
     private val showDashboardFn: CPointer<CFunction<() -> Int>>? =
         GetProcAddress(module, "vrcp_engine_show_dashboard")?.reinterpret()
 
@@ -297,11 +317,37 @@ internal class EngineApi private constructor(private val module: HMODULE) {
             writeText(row.icon, 260, item.icon)
             writeText(row.action, 64, item.action)
             writeText(row.arg, 128, item.arg)
+            row.kind = item.kind
+            row.has_submenu = if (item.hasSubmenu) 1 else 0
         }
         wheelSetSlotsFn?.invoke(array, limited.size)
     }
 
+    fun setWheelChildren(children: List<WheelChild>) = memScoped {
+        val limited = children.take(VRCP_WHEEL_CHILD_MAX)
+        if (limited.isEmpty()) {
+            wheelSetChildrenFn?.invoke(null, 0)
+            return@memScoped
+        }
+        val array = allocArray<vrcp_wheel_child>(limited.size)
+        limited.forEachIndexed { index, item ->
+            val row = array[index]
+            row.parent_slot = item.parentSlot
+            row.offset = item.offset
+            row.kind = item.kind
+            writeText(row.id, 64, item.id)
+            writeText(row.label, 64, item.label)
+            writeText(row.description, 128, item.description)
+            writeText(row.icon, 260, item.icon)
+            writeText(row.action, 64, item.action)
+            writeText(row.arg, 128, item.arg)
+        }
+        wheelSetChildrenFn?.invoke(array, limited.size)
+    }
+
     fun showDashboard(): Int = showDashboardFn?.invoke() ?: -1
+
+    fun setWheelBoundaryStrength(strength: Double): Int = wheelSetBoundaryStrengthFn?.invoke(strength) ?: -1
 
     fun close() {
         actionSink = null
@@ -356,7 +402,8 @@ internal class EngineApi private constructor(private val module: HMODULE) {
                 api.setSurfaceEventCallbackFn == null || api.surfaceCreateFn == null || api.surfaceDestroyFn == null ||
                 api.surfaceViewModelBeginFn == null || api.surfaceViewModelScalarFn == null ||
                 api.surfaceViewModelRowBeginFn == null || api.surfaceViewModelRowFieldFn == null ||
-                api.surfaceViewModelEndFn == null || api.wheelSetSlotsFn == null || api.showDashboardFn == null
+                api.surfaceViewModelEndFn == null || api.wheelSetSlotsFn == null || api.wheelSetChildrenFn == null ||
+                api.wheelSetBoundaryStrengthFn == null || api.showDashboardFn == null
             ) {
                 FreeLibrary(module)
                 return@memScoped null

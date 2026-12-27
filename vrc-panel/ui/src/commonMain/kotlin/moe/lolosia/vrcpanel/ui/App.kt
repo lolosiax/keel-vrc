@@ -17,6 +17,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import moe.lolosia.vrcpanel.model.LoginRequest
 import moe.lolosia.vrcpanel.model.OutfitStateDto
 import moe.lolosia.vrcpanel.model.PresetRef
@@ -69,6 +71,7 @@ fun App(port: VrcPanelPort) {
     var dashboardView by remember { mutableStateOf("webview") }
     var wheelLayout by remember { mutableStateOf(listOf<String>()) }
     var wheelIcons by remember { mutableStateOf(mapOf<String, String>()) }
+    var wheelBoundaryStrength by remember { mutableStateOf(8) }
     var wheelRegistry by remember { mutableStateOf(listOf<VrcPanelWheelRegistry.Item>()) }
     var overlayOffsetX by remember { mutableStateOf("0.0") }
     var overlayOffsetY by remember { mutableStateOf("-0.29") }
@@ -91,6 +94,7 @@ fun App(port: VrcPanelPort) {
         dashboardView = next.dashboardView
         wheelLayout = next.wheelLayout
         wheelIcons = next.wheelIcons
+        wheelBoundaryStrength = next.wheelBoundaryStrength.coerceIn(1, 20)
         overlayOffsetX = next.overlayOffsetX.toString()
         overlayOffsetY = next.overlayOffsetY.toString()
         overlayDistance = next.overlayDistance.toString()
@@ -538,6 +542,19 @@ fun App(port: VrcPanelPort) {
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "轮盘子菜单边界坡强度（临时调试）：${wheelBoundaryStrength}×（1 = 无坡，越大从主菜单跨入子菜单越费力）",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = wheelBoundaryStrength.toFloat(),
+                onValueChange = { wheelBoundaryStrength = it.roundToInt().coerceIn(1, 20) },
+                valueRange = 1f..20f,
+                steps = 18,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "轮盘扇区排布与图标（最多 8 个，0=右，逆时针每 45° 一个）",
@@ -821,6 +838,7 @@ fun App(port: VrcPanelPort) {
                             dashboardView = if (dashboardView == "native") "native" else "webview",
                             wheelLayout = wheelLayout.distinct().take(8),
                             wheelIcons = wheelIcons.mapValues { it.value.trim() }.filterValues { it.isNotBlank() },
+                            wheelBoundaryStrength = wheelBoundaryStrength.coerceIn(1, 20),
                             overlayOffsetX = overlayOffsetX.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetX,
                             overlayOffsetY = overlayOffsetY.toDoubleOrNull()?.coerceIn(-3.0, 3.0) ?: settings.overlayOffsetY,
                             overlayDistance = overlayDistance.toDoubleOrNull()?.coerceIn(0.4, 6.0) ?: settings.overlayDistance,

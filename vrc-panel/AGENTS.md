@@ -143,6 +143,13 @@ vrc-panel/                            （总仓 keel-vrc 下的插件组目录�
 - 目录迁移后若 CMake 报 `CMakeCache.txt directory ... is different`，删除 `vrc-panel/native/build/cmake` 重新配置即可。
 - 提交前 `git status` 不带入 `build/`、`.gradle/`、`.kotlin/`、`local.properties`、`node_modules/`、`dist/`、`work/`、`release/`。
 
+## 5.1 双层轮盘与动态更新约定
+
+- 轮盘纹理 1536²（768 逻辑 px × 2），RCSS 直接写物理 px 且禁用 `box-shadow`；外层 16 槽（父项方向 0 对齐，offset=0 为默认动作，±1..±7 两侧、±8 对面，步进 22.5°），按钮保持水平胶囊不旋转。
+- 原生 ABI：`vrcp_wheel_set_children` 推送外层子项；`vrcp_wheel_slot.kind` / `has_submenu` 区分单次/多点击与子菜单。单次按钮松开执行并立刻关闭轮盘；多点击按钮松开触发但保持打开，离开按钮、或 X 键 touch 释放（`OpenWheelTouch`，当前 SteamVR 绑定需带 `x/touch`）时关闭。
+- 状态反馈走 `VrcPanelPlugin.showToast(text, durationMs)`（HMD 下方临时 surface，不交互、替换旧消息）；插件同步状态/子菜单用 `updateWheelMenu(VrcPanelWheelMenu)`，不要在按钮上常驻显示。
+- 轮盘默认字体为粗体（`msyhbd.ttc` 等优先），光标为深色外环+白内环+柔光多层结构；已知 Keel 配置重复顶层键修复在 `YamlConfig`（去重并兼容 CRLF）。
+
 ## 6. 代码风格
 
 - Kotlin 官方风格，4 空格缩进；注释与用户文案用中文；不加 emoji。

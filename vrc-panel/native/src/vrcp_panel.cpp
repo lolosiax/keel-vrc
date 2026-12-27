@@ -70,18 +70,27 @@ namespace {
 
 WheelSlotDef DefaultWheelSlot(int index) {
     switch (index) {
-        case 0: return {"vrc-panel.mute", "静音", "切换麦克风", "bi-mic-mute", "toggle-mute", ""};
-        case 1: return {"vrc-panel.main-menu", "主菜单", "打开 VR 主菜单", "bi-grid", "open-main-menu", ""};
-        case 2: return {"vrc-panel.social", "社交", "好友与在线位置", "bi-people", "open-route", "vrc-panel/main?tab=friends"};
-        case 3: return {"vrc-translate.open", "实时翻译", "语音翻译设置", "bi-translate", "open-route", "vrc-translate/main"};
-        case 4: return {"vrc-vrcft.open", "面捕设置", "VRCFT 面捕控制", "bi-emoji-smile", "open-route", "vrc-vrcft/main"};
-        case 5: return {"vrc-panel.outfit", "服装设置", "模型换装预设", "bi-bag", "open-route", "vrc-panel/main?tab=outfits"};
+        case 0: return {"vrc-panel.mute", "麦克风已开启", "点击关闭", "bi-mic", "toggle-mute", "", 0, false};
+        case 1: return {"vrc-panel.main-menu", "主菜单", "打开 VR 主菜单", "bi-grid", "open-main-menu", "", 0, false};
+        case 2: return {"vrc-panel.social", "社交", "好友与在线位置", "bi-people", "open-route", "vrc-panel/main?tab=friends", 0, false};
+        case 3: return {"vrc-translate.open", "实时翻译", "翻译：已开启", "bi-translate", "toggle-translate", "", 0, true};
+        case 4: return {"vrc-vrcft.open", "面捕设置", "面捕：开", "bi-emoji-smile", "toggle-vrcft", "", 0, false};
+        case 5: return {"vrc-panel.outfit", "服装设置", "模型换装预设", "bi-bag", "open-route", "vrc-panel/main?tab=outfits", 0, false};
         default: return {};
     }
 }
 
-// 渲染线程访问的当前轮盘槽位（由 Shared().wheel_slots 同步）。
+// 渲染线程访问的当前轮盘槽位与子菜单（由 Shared() 同步）。
 WheelSlotDef g_wheel_slots[kWheelSectorCount] = {};
+
+struct WheelChildDef {
+    int parent_slot = 0;
+    int outer_slot = 0;
+    WheelSlotDef slot;
+};
+
+WheelChildDef g_wheel_children[VRCP_WHEEL_CHILD_MAX] = {};
+int g_wheel_child_count = 0;
 
 std::string NormalizeIconName(const std::string& icon) {
     std::string name = icon;
@@ -119,16 +128,64 @@ void FillWheelSlot(WheelSlotDef& target, const WheelSlotModel& source) {
     target.icon = source.icon;
     target.action = source.action.empty() ? source.id : source.action;
     target.arg = source.arg;
+    target.kind = source.kind;
+    target.has_submenu = source.has_submenu != 0;
+}
+
+void FillWheelChildDef(WheelChildDef& target, const WheelChildModel& source) {
+    if (source.parent_slot < 0 || source.parent_slot >= kWheelSectorCount ||
+        source.id.empty() || source.label.empty()) {
+        target = {};
+        return;
+    }
+    target.parent_slot = source.parent_slot;
+    target.outer_slot = WheelOuterSlotForChild(source.parent_slot, source.offset);
+    if (target.outer_slot < 0) {
+        target = {};
+        return;
+    }
+    target.slot.id = source.id;
+    target.slot.label = source.label;
+    target.slot.description = source.description;
+    target.slot.icon = source.icon;
+    target.slot.action = source.action.empty() ? source.id : source.action;
+    target.slot.arg = source.arg;
+    target.slot.kind = source.kind;
+    target.slot.has_submenu = false;
+}
+
+void LoadDefaultChildren() {
+    g_wheel_child_count = 0;
+    auto add = [&](int parent, int offset, const char* id, const char* label, const char* desc,
+                   const char* icon, const char* action, int kind) {
+        if (g_wheel_child_count >= VRCP_WHEEL_CHILD_MAX) return;
+        WheelChildDef& child = g_wheel_children[g_wheel_child_count++];
+        child = {};
+        child.parent_slot = parent;
+        child.outer_slot = WheelOuterSlotForChild(parent, offset);
+        child.slot.id = id;
+        child.slot.label = label;
+        child.slot.description = desc;
+        child.slot.icon = icon;
+        child.slot.action = action;
+        child.slot.kind = kind;
+    };
+    add(3, 1, "vrc-translate.remote-language", "远端语言", "中文", "bi-translate", "translate-cycle-remote", 1);
+    add(3, -1, "vrc-translate.output-language", "输出语言", "日语", "bi-translate", "translate-cycle-output", 1);
 }
 
 void LoadSlotsFromShared() {
     WheelSlotModel snapshot[VRCP_WHEEL_SLOT_COUNT];
+    WheelChildModel child_snapshot[VRCP_WHEEL_CHILD_MAX];
+    int32_t child_count = 0;
     bool has_pushed = false;
     {
         EngineShared& shared = Shared();
         std::lock_guard<std::mutex> lock(shared.mutex);
         has_pushed = shared.wheel_slots_revision > 0;
         for (int i = 0; i < VRCP_WHEEL_SLOT_COUNT; ++i) snapshot[i] = shared.wheel_slots[i];
+        child_count = shared.wheel_child_count;
+        for (int32_t i = 0; i < VRCP_WHEEL_CHILD_MAX; ++i) child_snapshot[i] = shared.wheel_children[i];
     }
     for (int i = 0; i < kWheelSectorCount; ++i) {
         if (has_pushed) {
@@ -136,6 +193,19 @@ void LoadSlotsFromShared() {
         } else {
             g_wheel_slots[i] = DefaultWheelSlot(i);
         }
+    }
+    if (has_pushed) {
+        g_wheel_child_count = 0;
+        const int32_t limit = child_count > VRCP_WHEEL_CHILD_MAX ? VRCP_WHEEL_CHILD_MAX : child_count;
+        for (int32_t i = 0; i < limit; ++i) {
+            if (g_wheel_child_count >= VRCP_WHEEL_CHILD_MAX) break;
+            WheelChildDef& child = g_wheel_children[g_wheel_child_count];
+            FillWheelChildDef(child, child_snapshot[i]);
+            if (!child.slot.Present()) continue;
+            ++g_wheel_child_count;
+        }
+    } else {
+        LoadDefaultChildren();
     }
 }
 
@@ -200,12 +270,14 @@ bool LoadPanelFont(const vrcp_config& config, std::string& error) {
     std::vector<std::wstring> candidates;
     const std::string configured = CopyField(config.font_path, sizeof(config.font_path));
     if (!configured.empty()) candidates.push_back(Utf8ToWide(configured));
+    // VR 面板默认使用粗体中文，避免细体在 VR 分辨率下放大发虚。
+    candidates.emplace_back(L"C:\\Windows\\Fonts\\msyhbd.ttc");
+    candidates.emplace_back(L"C:\\Windows\\Fonts\\Dengb.ttf");
     candidates.emplace_back(L"C:\\Windows\\Fonts\\msyh.ttc");
     candidates.emplace_back(L"C:\\Windows\\Fonts\\msyh.ttf");
     candidates.emplace_back(L"C:\\Windows\\Fonts\\Deng.ttf");
     candidates.emplace_back(L"C:\\Windows\\Fonts\\simhei.ttf");
     candidates.emplace_back(L"C:\\Windows\\Fonts\\simsun.ttc");
-    candidates.emplace_back(L"C:\\Windows\\Fonts\\msyhbd.ttc");
 
     for (const std::wstring& candidate : candidates) {
         if (candidate.empty() || !FileExists(candidate)) continue;
@@ -245,6 +317,26 @@ const WheelSlotDef& WheelSlotAt(int index) {
 
 int WheelSlotCount() {
     return kWheelSectorCount;
+}
+
+int WheelOuterSlotForChild(int parent_slot, int offset) {
+    if (parent_slot < 0 || parent_slot >= kWheelSectorCount) return -1;
+    const int base = (parent_slot * 2) % kWheelOuterSlotCount;
+    int index = (base + offset) % kWheelOuterSlotCount;
+    if (index < 0) index += kWheelOuterSlotCount;
+    return index;
+}
+
+const WheelSlotDef* WheelOuterSlotAt(int parent_slot, int outer_slot) {
+    if (parent_slot < 0 || parent_slot >= kWheelSectorCount) return nullptr;
+    if (outer_slot < 0 || outer_slot >= kWheelOuterSlotCount) return nullptr;
+    for (int i = 0; i < g_wheel_child_count; ++i) {
+        const WheelChildDef& child = g_wheel_children[i];
+        if (child.parent_slot == parent_slot && child.outer_slot == outer_slot) return &child.slot;
+    }
+    const WheelSlotDef& root = WheelSlotAt(parent_slot);
+    if (root.Present() && root.has_submenu && outer_slot == WheelOuterSlotForChild(parent_slot, 0)) return &root;
+    return nullptr;
 }
 
 void DispatchPanelAction(const std::string& action, const std::string& arg) {
@@ -471,6 +563,7 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         EngineShared& shared = Shared();
         std::lock_guard<std::mutex> lock(shared.mutex);
         wheel_slots_revision_ = shared.wheel_slots_revision;
+        wheel_children_revision_ = shared.wheel_children_revision;
     }
     wheel_.center_label = "选择功能";
     wheel_.center_desc = "松开确认";
@@ -479,9 +572,19 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         const bool visible = def.Present();
         wheel_.root_active[i] = false;
         wheel_.root_visible[i] = visible;
+        wheel_.root_inactive[i] = false;
         wheel_.root_label[i] = visible ? def.label : "";
         wheel_.root_desc[i] = visible ? def.description : "";
         wheel_.root_icon[i] = visible ? ResolveIconSource(def.icon) : "";
+    }
+    wheel_.outer_shown = false;
+    wheel_.main_shown = true;
+    for (int i = 0; i < kWheelOuterSlotCount; ++i) {
+        wheel_.outer_visible[i] = false;
+        wheel_.outer_active[i] = false;
+        wheel_.outer_label[i] = "";
+        wheel_.outer_desc[i] = "";
+        wheel_.outer_icon[i] = "";
     }
 
     bool bound = true;
@@ -489,11 +592,22 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
         const std::string suffix = std::to_string(i);
         bound = constructor.Bind(("rootActive" + suffix).c_str(), &wheel_.root_active[i]) &&
                 constructor.Bind(("rootVisible" + suffix).c_str(), &wheel_.root_visible[i]) &&
+                constructor.Bind(("rootInactive" + suffix).c_str(), &wheel_.root_inactive[i]) &&
                 constructor.Bind(("rootLabel" + suffix).c_str(), &wheel_.root_label[i]) &&
                 constructor.Bind(("rootDesc" + suffix).c_str(), &wheel_.root_desc[i]) &&
                 constructor.Bind(("rootIcon" + suffix).c_str(), &wheel_.root_icon[i]);
     }
+    for (int i = 0; i < kWheelOuterSlotCount && bound; ++i) {
+        const std::string suffix = std::to_string(i);
+        bound = constructor.Bind(("outerVisible" + suffix).c_str(), &wheel_.outer_visible[i]) &&
+                constructor.Bind(("outerActive" + suffix).c_str(), &wheel_.outer_active[i]) &&
+                constructor.Bind(("outerLabel" + suffix).c_str(), &wheel_.outer_label[i]) &&
+                constructor.Bind(("outerDesc" + suffix).c_str(), &wheel_.outer_desc[i]) &&
+                constructor.Bind(("outerIcon" + suffix).c_str(), &wheel_.outer_icon[i]);
+    }
     bound = bound &&
+            constructor.Bind("outerShown", &wheel_.outer_shown) &&
+            constructor.Bind("mainShown", &wheel_.main_shown) &&
             constructor.Bind("centerLabel", &wheel_.center_label) &&
             constructor.Bind("centerDesc", &wheel_.center_desc);
     if (!bound) {
@@ -504,6 +618,8 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
     }
     wheel_handle_ = constructor.GetModelHandle();
     wheel_root_slot_ = -1;
+    wheel_outer_slot_ = -1;
+    wheel_submenu_latched_ = false;
     wheel_cursor_x_ = -1000;
     wheel_cursor_y_ = -1000;
     wheel_document_ = wheel_context_->LoadDocumentFromMemory(document_text, "vrcpanel://wheel.rml");
@@ -517,22 +633,46 @@ bool PanelSession::BootWheel(const std::string& document_text, int size, std::st
     wheel_document_->Show();
     wheel_cursor_ = wheel_document_->GetElementById("cursor");
     wheel_root_ = wheel_document_->GetElementById("root-wheel");
-    SetWheelCursorPx(kWheelCenterPx - 14.0f, kWheelCenterPx - 14.0f);
+    SetWheelCursorPx(kWheelCenterPx - 12.0f, kWheelCenterPx - 12.0f);
     return true;
 }
 
 bool PanelSession::SyncWheelSlots() {
     WheelSlotModel snapshot[VRCP_WHEEL_SLOT_COUNT];
-    uint64_t revision = 0;
+    WheelChildModel child_snapshot[VRCP_WHEEL_CHILD_MAX];
+    int32_t child_count = 0;
+    uint64_t slot_revision = 0;
+    uint64_t child_revision = 0;
+    bool slots_changed = false;
+    bool children_changed = false;
     {
         EngineShared& shared = Shared();
         std::lock_guard<std::mutex> lock(shared.mutex);
-        revision = shared.wheel_slots_revision;
-        if (revision == wheel_slots_revision_) return false;
+        slot_revision = shared.wheel_slots_revision;
+        child_revision = shared.wheel_children_revision;
+        slots_changed = slot_revision != wheel_slots_revision_;
+        children_changed = child_revision != wheel_children_revision_;
+        if (!slots_changed && !children_changed) return false;
         for (int i = 0; i < VRCP_WHEEL_SLOT_COUNT; ++i) snapshot[i] = shared.wheel_slots[i];
+        child_count = shared.wheel_child_count;
+        for (int32_t i = 0; i < VRCP_WHEEL_CHILD_MAX; ++i) child_snapshot[i] = shared.wheel_children[i];
     }
-    wheel_slots_revision_ = revision;
-    for (int i = 0; i < kWheelSectorCount; ++i) FillWheelSlot(g_wheel_slots[i], snapshot[i]);
+    wheel_slots_revision_ = slot_revision;
+    wheel_children_revision_ = child_revision;
+    if (slots_changed) {
+        for (int i = 0; i < kWheelSectorCount; ++i) FillWheelSlot(g_wheel_slots[i], snapshot[i]);
+    }
+    if (children_changed) {
+        g_wheel_child_count = 0;
+        const int32_t limit = child_count > VRCP_WHEEL_CHILD_MAX ? VRCP_WHEEL_CHILD_MAX : child_count;
+        for (int32_t i = 0; i < limit; ++i) {
+            if (g_wheel_child_count >= VRCP_WHEEL_CHILD_MAX) break;
+            WheelChildDef& child = g_wheel_children[g_wheel_child_count];
+            FillWheelChildDef(child, child_snapshot[i]);
+            if (!child.slot.Present()) continue;
+            ++g_wheel_child_count;
+        }
+    }
     if (wheel_context_ == nullptr) return true;
 
     for (int slot = 0; slot < kWheelSectorCount; ++slot) {
@@ -560,6 +700,8 @@ bool PanelSession::SyncWheelSlots() {
     }
     if (wheel_root_slot_ >= 0 && !WheelSlotAt(wheel_root_slot_).Present()) {
         wheel_root_slot_ = -1;
+        wheel_outer_slot_ = -1;
+        wheel_submenu_latched_ = false;
         for (int slot = 0; slot < kWheelSectorCount; ++slot) {
             if (wheel_.root_active[slot]) {
                 wheel_.root_active[slot] = false;
@@ -567,18 +709,93 @@ bool PanelSession::SyncWheelSlots() {
             }
         }
     }
-    const WheelSlotDef& selected = WheelSlotAt(wheel_root_slot_);
-    const Rml::String center_label = wheel_root_slot_ >= 0 && selected.Present() ? selected.label : "选择功能";
-    const Rml::String center_desc = wheel_root_slot_ >= 0 && selected.Present() ? selected.description : "松开确认";
-    if (wheel_.center_label != center_label) {
-        wheel_.center_label = center_label;
+    RefreshWheelOuter();
+    ApplyWheelRootInactive();
+    UpdateWheelCenter();
+    return true;
+}
+
+void PanelSession::RefreshWheelOuter() {
+    if (wheel_context_ == nullptr) return;
+    const int parent = wheel_root_slot_;
+    bool any_visible = false;
+    for (int slot = 0; slot < kWheelOuterSlotCount; ++slot) {
+        const WheelSlotDef* def = parent >= 0 ? WheelOuterSlotAt(parent, slot) : nullptr;
+        const bool visible = def != nullptr && def->Present();
+        if (visible) any_visible = true;
+        const Rml::String label = visible ? def->label : "";
+        const Rml::String desc = visible ? def->description : "";
+        const Rml::String icon = visible ? ResolveIconSource(def->icon) : "";
+        const std::string suffix = std::to_string(slot);
+        if (wheel_.outer_visible[slot] != visible) {
+            wheel_.outer_visible[slot] = visible;
+            wheel_handle_.DirtyVariable(("outerVisible" + suffix).c_str());
+        }
+        if (wheel_.outer_label[slot] != label) {
+            wheel_.outer_label[slot] = label;
+            wheel_handle_.DirtyVariable(("outerLabel" + suffix).c_str());
+        }
+        if (wheel_.outer_desc[slot] != desc) {
+            wheel_.outer_desc[slot] = desc;
+            wheel_handle_.DirtyVariable(("outerDesc" + suffix).c_str());
+        }
+        if (wheel_.outer_icon[slot] != icon) {
+            wheel_.outer_icon[slot] = icon;
+            wheel_handle_.DirtyVariable(("outerIcon" + suffix).c_str());
+        }
+        const bool active = visible && slot == wheel_outer_slot_;
+        if (wheel_.outer_active[slot] != active) {
+            wheel_.outer_active[slot] = active;
+            wheel_handle_.DirtyVariable(("outerActive" + suffix).c_str());
+        }
+    }
+    if (wheel_.outer_shown != any_visible) {
+        wheel_.outer_shown = any_visible;
+        wheel_handle_.DirtyVariable("outerShown");
+    }
+    const bool main_visible = !any_visible;
+    if (wheel_.main_shown != main_visible) {
+        wheel_.main_shown = main_visible;
+        wheel_handle_.DirtyVariable("mainShown");
+    }
+}
+
+void PanelSession::ApplyWheelRootInactive() {
+    if (wheel_context_ == nullptr) return;
+    for (int i = 0; i < kWheelSectorCount; ++i) {
+        const bool inactive = wheel_submenu_latched_ && wheel_root_slot_ >= 0 && i != wheel_root_slot_ && wheel_.root_visible[i];
+        if (wheel_.root_inactive[i] != inactive) {
+            wheel_.root_inactive[i] = inactive;
+            wheel_handle_.DirtyVariable(("rootInactive" + std::to_string(i)).c_str());
+        }
+    }
+}
+
+void PanelSession::UpdateWheelCenter() {
+    if (wheel_context_ == nullptr) return;
+    Rml::String label = "选择功能";
+    Rml::String desc = "松开确认";
+    if (wheel_outer_slot_ >= 0 && wheel_root_slot_ >= 0) {
+        const WheelSlotDef* outer = WheelOuterSlotAt(wheel_root_slot_, wheel_outer_slot_);
+        if (outer != nullptr && outer->Present()) {
+            label = outer->label;
+            desc = outer->description;
+        }
+    } else if (wheel_root_slot_ >= 0) {
+        const WheelSlotDef& selected = WheelSlotAt(wheel_root_slot_);
+        if (selected.Present()) {
+            label = selected.label;
+            desc = selected.description;
+        }
+    }
+    if (wheel_.center_label != label) {
+        wheel_.center_label = label;
         wheel_handle_.DirtyVariable("centerLabel");
     }
-    if (wheel_.center_desc != center_desc) {
-        wheel_.center_desc = center_desc;
+    if (wheel_.center_desc != desc) {
+        wheel_.center_desc = desc;
         wheel_handle_.DirtyVariable("centerDesc");
     }
-    return true;
 }
 
 bool PanelSession::SetWheelRootSector(int slot) {
@@ -586,6 +803,7 @@ bool PanelSession::SetWheelRootSector(int slot) {
     if (slot < 0 || slot >= kWheelSectorCount || !WheelSlotAt(slot).Present()) slot = -1;
     if (slot == wheel_root_slot_) return false;
     wheel_root_slot_ = slot;
+    wheel_outer_slot_ = -1;
     for (int i = 0; i < kWheelSectorCount; ++i) {
         const bool active = i == slot;
         if (wheel_.root_active[i] != active) {
@@ -593,17 +811,37 @@ bool PanelSession::SetWheelRootSector(int slot) {
             wheel_handle_.DirtyVariable(("rootActive" + std::to_string(i)).c_str());
         }
     }
-    const WheelSlotDef& selected = WheelSlotAt(slot);
-    const Rml::String center_label = slot >= 0 && selected.Present() ? selected.label : "选择功能";
-    const Rml::String center_desc = slot >= 0 && selected.Present() ? selected.description : "松开确认";
-    if (wheel_.center_label != center_label) {
-        wheel_.center_label = center_label;
-        wheel_handle_.DirtyVariable("centerLabel");
+    RefreshWheelOuter();
+    ApplyWheelRootInactive();
+    UpdateWheelCenter();
+    return true;
+}
+
+bool PanelSession::SetWheelOuterSector(int outer_slot) {
+    if (wheel_context_ == nullptr) return false;
+    if (outer_slot < 0 || outer_slot >= kWheelOuterSlotCount || wheel_root_slot_ < 0 ||
+        WheelOuterSlotAt(wheel_root_slot_, outer_slot) == nullptr) {
+        outer_slot = -1;
     }
-    if (wheel_.center_desc != center_desc) {
-        wheel_.center_desc = center_desc;
-        wheel_handle_.DirtyVariable("centerDesc");
+    if (outer_slot == wheel_outer_slot_) return false;
+    wheel_outer_slot_ = outer_slot;
+    for (int i = 0; i < kWheelOuterSlotCount; ++i) {
+        const bool active = i == outer_slot && wheel_.outer_visible[i];
+        if (wheel_.outer_active[i] != active) {
+            wheel_.outer_active[i] = active;
+            wheel_handle_.DirtyVariable(("outerActive" + std::to_string(i)).c_str());
+        }
     }
+    UpdateWheelCenter();
+    return true;
+}
+
+bool PanelSession::SetWheelSubmenuLatched(bool latched) {
+    if (wheel_context_ == nullptr) return false;
+    if (latched && (wheel_root_slot_ < 0 || !WheelSlotAt(wheel_root_slot_).has_submenu)) latched = false;
+    if (wheel_submenu_latched_ == latched) return false;
+    wheel_submenu_latched_ = latched;
+    ApplyWheelRootInactive();
     return true;
 }
 

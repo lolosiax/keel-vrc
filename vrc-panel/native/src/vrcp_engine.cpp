@@ -292,12 +292,50 @@ int32_t vrcp_wheel_set_slots(const vrcp_wheel_slot* slots, int32_t count) {
             next[i].icon = vrcp::CopyField(slots[i].icon, sizeof(slots[i].icon));
             next[i].action = vrcp::CopyField(slots[i].action, sizeof(slots[i].action));
             next[i].arg = vrcp::CopyField(slots[i].arg, sizeof(slots[i].arg));
+            next[i].kind = slots[i].kind;
+            next[i].has_submenu = slots[i].has_submenu;
         }
     }
     {
         std::lock_guard<std::mutex> lock(s.mutex);
         for (int i = 0; i < VRCP_WHEEL_SLOT_COUNT; ++i) s.wheel_slots[i] = std::move(next[i]);
         ++s.wheel_slots_revision;
+    }
+    return VRCP_OK;
+}
+
+int32_t vrcp_wheel_set_boundary_strength(double strength) {
+    if (!(strength >= 1.0)) strength = 1.0;
+    if (strength > 20.0) strength = 20.0;
+    vrcp::Shared().wheel_boundary_strength.store(strength);
+    return VRCP_OK;
+}
+
+int32_t vrcp_wheel_set_children(const vrcp_wheel_child* children, int32_t count) {
+    vrcp::EngineShared& s = vrcp::Shared();
+    vrcp::WheelChildModel next[VRCP_WHEEL_CHILD_MAX] = {};
+    int32_t next_count = 0;
+    if (children != nullptr && count > 0) {
+        const int32_t limit = count > VRCP_WHEEL_CHILD_MAX ? VRCP_WHEEL_CHILD_MAX : count;
+        for (int32_t i = 0; i < limit; ++i) {
+            vrcp::WheelChildModel& item = next[next_count];
+            item.parent_slot = children[i].parent_slot;
+            item.offset = children[i].offset;
+            item.kind = children[i].kind;
+            item.id = vrcp::CopyField(children[i].id, sizeof(children[i].id));
+            item.label = vrcp::CopyField(children[i].label, sizeof(children[i].label));
+            item.description = vrcp::CopyField(children[i].description, sizeof(children[i].description));
+            item.icon = vrcp::CopyField(children[i].icon, sizeof(children[i].icon));
+            item.action = vrcp::CopyField(children[i].action, sizeof(children[i].action));
+            item.arg = vrcp::CopyField(children[i].arg, sizeof(children[i].arg));
+            ++next_count;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        for (int32_t i = 0; i < VRCP_WHEEL_CHILD_MAX; ++i) s.wheel_children[i] = std::move(next[i]);
+        s.wheel_child_count = next_count;
+        ++s.wheel_children_revision;
     }
     return VRCP_OK;
 }

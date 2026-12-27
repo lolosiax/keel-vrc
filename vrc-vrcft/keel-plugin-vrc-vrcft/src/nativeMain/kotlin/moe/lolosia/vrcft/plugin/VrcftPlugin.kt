@@ -39,6 +39,7 @@ import moe.lolosia.vrcpanel.api.VrcPanelAvatarInfo
 import moe.lolosia.vrcpanel.api.VrcPanelOscKind
 import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
 import moe.lolosia.vrcpanel.api.VrcPanelWheelEntry
+import moe.lolosia.vrcpanel.api.VrcPanelWheelMenu
 import moe.lolosia.vrcpanel.api.VrcPanelWheelEvent
 import moe.lolosia.vrcpanel.plugin.VrcPanelPlugin
 import moe.lolosia.vrcpanel.plugin.vrcPanelPluginOrNull
@@ -351,6 +352,8 @@ class VrcftPlugin : Plugin {
         refreshPanelState()
         updateWheelEntry()
         val state = if (next.enabled) "开启" else "关闭"
+        runCatching { panel?.showToast("面捕：$state", 1800) }
+            .onFailure { Log.warn("显示面捕 Toast 失败：${it.message}") }
         Log.info("轮盘切换面捕：$state")
         appendLog("轮盘切换面捕：$state")
     }
@@ -368,6 +371,16 @@ class VrcftPlugin : Plugin {
         if (error.isBlank()) {
             wheelLabel = label
             wheelErrorNoted = false
+            runCatching {
+                current.updateWheelMenu(
+                    VrcPanelWheelMenu(
+                        id = "vrc-vrcft.open",
+                        label = "面捕设置",
+                        description = label,
+                        icon = "bi-emoji-smile",
+                    ),
+                )
+            }.onFailure { Log.warn("更新面捕轮盘菜单失败：${it.message}") }
         } else if (!wheelErrorNoted) {
             wheelErrorNoted = true
             Log.warn("注册面捕轮盘项失败：$error")

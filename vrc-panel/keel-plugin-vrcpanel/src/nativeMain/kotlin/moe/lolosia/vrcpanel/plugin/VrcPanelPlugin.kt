@@ -22,6 +22,7 @@ import moe.lolosia.vrcpanel.api.VrcPanelAvatarInfo
 import moe.lolosia.vrcpanel.api.VrcPanelOnlineFriends
 import moe.lolosia.vrcpanel.api.VrcPanelOverlayEvent
 import moe.lolosia.vrcpanel.api.VrcPanelOverlaySurface
+import moe.lolosia.vrcpanel.api.VrcPanelOverlayTransform
 import moe.lolosia.vrcpanel.api.VrcPanelOverlayViewModel
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
@@ -37,8 +38,10 @@ import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
 import moe.lolosia.vrcpanel.api.VrcPanelUiApi
 import moe.lolosia.vrcpanel.api.VrcPanelUiDispatcher
 import moe.lolosia.vrcpanel.api.VrcPanelUserProfile
+import moe.lolosia.vrcpanel.api.VrcPanelWheelChild
 import moe.lolosia.vrcpanel.api.VrcPanelWheelEntry
 import moe.lolosia.vrcpanel.api.VrcPanelWheelEvent
+import moe.lolosia.vrcpanel.api.VrcPanelWheelMenu
 import moe.lolosia.vrcpanel.model.LoginRequest
 import moe.lolosia.vrcpanel.model.OutfitStateDto
 import moe.lolosia.vrcpanel.model.PresetRef
@@ -50,6 +53,7 @@ import moe.lolosia.vrcpanel.model.VrcPanelWheelRegistry
 import platform.posix.getenv
 import platform.windows.SW_SHOWNORMAL
 import platform.windows.ShellExecuteW
+import vrcp.VRCP_WHEEL_CHILD_MAX
 import vrcp.VRCP_WHEEL_SLOT_COUNT
 
 /**
@@ -71,6 +75,8 @@ class VrcPanelPlugin : Plugin {
         val arg: String,
         val defaultVisible: Boolean,
         val order: Int,
+        val kind: Int = 0,
+        val hasSubmenu: Boolean = false,
     )
     private data class SurfaceEvent(
         val key: String,
@@ -143,6 +149,11 @@ class VrcPanelPlugin : Plugin {
     private val refreshMutex = Mutex()
     private val wheelMutex = Mutex()
     private val wheelEntries = LinkedHashMap<String, VrcPanelWheelEntry>()
+    private val wheelMenus = LinkedHashMap<String, VrcPanelWheelMenu>()
+    private var micMuted = false
+    private var toastJob: Job? = null
+    private var toastReady = false
+    private var toastRevision = 0L
     private var uiSyncJob: Job? = null
     private var actionJob: Job? = null
     private var surfaceEventJob: Job? = null
@@ -192,6 +203,9 @@ class VrcPanelPlugin : Plugin {
                 engine?.stop()
                 startEngine()
             } else {
+                if (previous.wheelBoundaryStrength != settings.wheelBoundaryStrength) {
+                    engine?.setWheelBoundaryStrength(settings.wheelBoundaryStrength.coerceIn(1, 20).toDouble())
+                }
                 scheduleWheelItemsPush()
             }
             val oscChanged = previous.oscHost != settings.oscHost ||
@@ -398,6 +412,9 @@ class VrcPanelPlugin : Plugin {
         surfaceEventJob?.cancel()
         profileJob?.cancel()
         profileJob = null
+        toastJob?.cancel()
+        toastJob = null
+        toastReady = false
         runCatching { engine?.stop() }
             .onFailure { Log.warn("停止原生窗口失败：${it.message}") }
         EngineApi.setActionSink(null)
@@ -500,6 +517,38 @@ class VrcPanelPlugin : Plugin {
                 pushWheelItemsLocked()
                 Log.info("已注销轮盘扩展项：$normalized")
             }
+        }
+        return ""
+    }
+
+    /**
+     * 更新某个轮盘主项的动态展示与子菜单；[VrcPanelWheelMenu.id] 对应注册表项 id。
+     * 用于静音/翻译/面捕等插件同步开关状态、语言选项与多点击子项。
+     */
+    @PublicApi
+    suspend fun updateWheelMenu(menu: VrcPanelWheelMenu): String {
+        val id = clipUtf8(menu.id.trim(), 120)
+        if (id.isBlank()) return "轮盘菜单 id 不能为空"
+        val normalized = menu.copy(
+            id = id,
+            label = clipUtf8(menu.label.trim(), 60),
+            description = clipUtf8(menu.description.trim(), 120),
+            icon = clipUtf8(menu.icon.trim(), 120),
+            children = menu.children.map { child ->
+                child.copy(
+                    offset = child.offset.coerceIn(-8, 8),
+                    label = clipUtf8(child.label.trim(), 60),
+                    description = clipUtf8(child.description.trim(), 120),
+                    icon = clipUtf8(child.icon.trim(), 120),
+                    action = clipUtf8(child.action.trim().ifBlank { WHEEL_ENTRY_ACTION }, 60),
+                    arg = clipUtf8(child.arg.trim(), 120),
+                    kind = child.kind.coerceIn(0, 1),
+                )
+            },
+        )
+        wheelMutex.withLock {
+            wheelMenus[id] = normalized
+            pushWheelItemsLocked()
         }
         return ""
     }
@@ -625,6 +674,63 @@ class VrcPanelPlugin : Plugin {
         val code = api.destroySurface(key)
         return if (code == 0 || code == -7) "" else api.lastError().ifBlank { "销毁 surface 失败（code=$code）" }
     }
+
+    /**
+     * 在视野下方显示一条跟随视角的 Toast，约 [durationMs] 毫秒后自动淡出/隐藏。
+     * 连续调用会替换上一条消息，不堆叠；不接收任何输入。
+     */
+    @PublicApi
+    suspend fun showToast(text: String, durationMs: Int = 1800): String {
+        val message = clipUtf8(text.trim(), 80)
+        if (message.isBlank()) return ""
+        val api = engine ?: return "原生引擎尚未就绪"
+        if (!api.isRunning()) return "原生引擎未运行"
+        if (!toastReady) {
+            val created = overlayCreate(toastSpec(visible = false))
+            if (created.isNotBlank()) return created
+            toastReady = true
+        }
+        val setError = overlaySetViewModel(
+            VrcPanelOverlayViewModel(
+                key = TOAST_KEY,
+                scalars = mapOf("title" to message),
+                rows = emptyList(),
+                revision = ++toastRevision,
+            ),
+        )
+        if (setError.isNotBlank()) return setError
+        val showError = overlayUpdateSurface(toastSpec(visible = true))
+        if (showError.isNotBlank()) return showError
+        toastJob?.cancel()
+        val current = context ?: return ""
+        toastJob = current.scope.launch(current.dispatchers.io) {
+            delay(durationMs.coerceIn(500, 10000).toLong())
+            val hideError = runCatching { overlayUpdateSurface(toastSpec(visible = false)) }
+                .getOrElse { it.message.orEmpty() }
+            if (hideError.isNotBlank()) Log.warn("隐藏 Toast 失败：$hideError")
+        }
+        return ""
+    }
+
+    private fun toastSpec(visible: Boolean): VrcPanelOverlaySurface = VrcPanelOverlaySurface(
+        key = TOAST_KEY,
+        title = "VRC Panel Toast",
+        widthPx = 1024,
+        heightPx = 140,
+        rml = TOAST_RML,
+        rcss = TOAST_RCSS,
+        visible = visible,
+        interactive = false,
+        clickThrough = true,
+        inputMode = "none",
+        transform = VrcPanelOverlayTransform(
+            offsetX = 0.0,
+            offsetY = -0.58,
+            distance = 1.2,
+            scale = 0.72,
+            opacity = 0.96,
+        ),
+    )
 
     /** 触摸/指针注入：x/y 为归一化坐标（0..1），state 0=move / 1=down / 2=up。 */
     @PublicApi
@@ -756,12 +862,15 @@ class VrcPanelPlugin : Plugin {
 
     /** 轮盘注册表：内置项 + 下游插件注册项；排序稳定（内置按预设顺序，动态按 order 与 key）。 */
     private fun registryItemsLocked(): List<WheelRegistryItem> {
+        val muteLabel = if (micMuted) "麦克风已关闭" else "麦克风已开启"
+        val muteDesc = if (micMuted) "点击开启" else "点击关闭"
+        val muteIcon = if (micMuted) "bi-mic-mute" else "bi-mic"
         val builtins = listOf(
             WheelRegistryItem(
                 id = "vrc-panel.mute",
-                label = "静音",
-                description = "切换麦克风",
-                icon = "bi-mic-mute",
+                label = muteLabel,
+                description = muteDesc,
+                icon = muteIcon,
                 action = "toggle-mute",
                 arg = "",
                 defaultVisible = true,
@@ -790,20 +899,21 @@ class VrcPanelPlugin : Plugin {
             WheelRegistryItem(
                 id = "vrc-translate.open",
                 label = "实时翻译",
-                description = "语音翻译设置",
+                description = "翻译：已关闭",
                 icon = "bi-translate",
-                action = "open-route",
-                arg = "vrc-translate/main",
+                action = WHEEL_ENTRY_ACTION,
+                arg = "vrc-translate.toggle",
                 defaultVisible = true,
                 order = 3,
+                hasSubmenu = true,
             ),
             WheelRegistryItem(
                 id = "vrc-vrcft.open",
                 label = "面捕设置",
-                description = "VRCFT 面捕控制",
+                description = "面捕：关",
                 icon = "bi-emoji-smile",
-                action = "open-route",
-                arg = "vrc-vrcft/main",
+                action = WHEEL_ENTRY_ACTION,
+                arg = "vrc-vrcft.toggle",
                 defaultVisible = true,
                 order = 4,
             ),
@@ -832,15 +942,30 @@ class VrcPanelPlugin : Plugin {
                     order = entry.order,
                 )
             }
-        return builtins + dynamic
+        return (builtins + dynamic).map { item ->
+            val menu = wheelMenus[item.id]
+            if (menu == null) {
+                item
+            } else {
+                item.copy(
+                    label = menu.label.ifBlank { item.label },
+                    description = menu.description.ifBlank { item.description },
+                    icon = menu.icon.ifBlank { item.icon },
+                    hasSubmenu = item.hasSubmenu || menu.children.isNotEmpty(),
+                )
+            }
+        }
     }
 
-    /** 按用户排布（空列表 = 默认可见项自动排布）生成 8 个根扇区槽位。 */
-    private fun buildWheelSlotsLocked(): List<EngineApi.WheelSlot> {
+    private fun chosenWheelItemsLocked(): List<WheelRegistryItem> {
         val registry = registryItemsLocked().associateBy { it.id }
         val defaultItems = registry.values.filter { it.defaultVisible }.sortedBy { it.order }
         val configured = settings.wheelLayout.mapNotNull { registry[it] }
-        val chosen = (configured.ifEmpty { defaultItems }).distinctBy { it.id }.take(VRCP_WHEEL_SLOT_COUNT)
+        return (configured.ifEmpty { defaultItems }).distinctBy { it.id }.take(VRCP_WHEEL_SLOT_COUNT)
+    }
+
+    /** 按用户排布（空列表 = 默认可见项自动排布）生成 8 个根扇区槽位。 */
+    private fun buildWheelSlotsLocked(chosen: List<WheelRegistryItem>): List<EngineApi.WheelSlot> {
         val slots = MutableList(VRCP_WHEEL_SLOT_COUNT) { EngineApi.WheelSlot() }
         chosen.forEachIndexed { index, item ->
             slots[index] = EngineApi.WheelSlot(
@@ -850,13 +975,40 @@ class VrcPanelPlugin : Plugin {
                 icon = settings.wheelIcons[item.id]?.trim().orEmpty().ifBlank { item.icon },
                 action = item.action,
                 arg = item.arg,
+                kind = item.kind,
+                hasSubmenu = item.hasSubmenu || wheelMenus[item.id]?.children?.isNotEmpty() == true,
             )
         }
         return slots
     }
 
+    private fun buildWheelChildrenLocked(chosen: List<WheelRegistryItem>): List<EngineApi.WheelChild> {
+        val result = ArrayList<EngineApi.WheelChild>()
+        chosen.forEachIndexed { index, item ->
+            val menu = wheelMenus[item.id] ?: return@forEachIndexed
+            for (child in menu.children) {
+                if (result.size >= VRCP_WHEEL_CHILD_MAX) break
+                val offset = child.offset.coerceIn(-8, 8)
+                result += EngineApi.WheelChild(
+                    parentSlot = index,
+                    offset = offset,
+                    kind = child.kind.coerceIn(0, 1),
+                    id = "${item.id}#$offset",
+                    label = clipUtf8(child.label.trim(), 60),
+                    description = clipUtf8(child.description.trim(), 120),
+                    icon = clipUtf8(child.icon.trim(), 120),
+                    action = clipUtf8(child.action.trim().ifBlank { WHEEL_ENTRY_ACTION }, 60),
+                    arg = clipUtf8(child.arg.trim(), 120),
+                )
+            }
+        }
+        return result
+    }
+
     private fun pushWheelItemsLocked() {
-        engine?.setWheelSlots(buildWheelSlotsLocked())
+        val chosen = chosenWheelItemsLocked()
+        engine?.setWheelSlots(buildWheelSlotsLocked(chosen))
+        engine?.setWheelChildren(buildWheelChildrenLocked(chosen))
     }
 
     private suspend fun pushWheelItems() {
@@ -975,8 +1127,10 @@ class VrcPanelPlugin : Plugin {
         }
         val code = api.start(settings, dataDir, uiDir, openvrDll)
         if (code == 0) {
+            api.setWheelBoundaryStrength(settings.wheelBoundaryStrength.coerceIn(1, 20).toDouble())
             mockRetryAttempts = 0
             overlayError = ""
+            toastReady = false
             if (desktopMode) {
                 Log.info("桌面调试模拟器悬浮窗已启动（ovr-mock）")
             } else {
@@ -1186,6 +1340,10 @@ class VrcPanelPlugin : Plugin {
             "show-outfits" -> switchPage("outfits")
             "open-main-menu" -> openMainMenu()
             "open-route" -> openWheelRoute(item.arg)
+            "toggle-translate" -> dispatchWheelEntry("vrc-translate.toggle")
+            "toggle-vrcft" -> dispatchWheelEntry("vrc-vrcft.toggle")
+            "translate-cycle-remote" -> dispatchWheelEntry("vrc-translate.remote-language")
+            "translate-cycle-output" -> dispatchWheelEntry("vrc-translate.output-language")
             "save-preset" -> {
                 savePresetNow("")
             }
@@ -1207,28 +1365,24 @@ class VrcPanelPlugin : Plugin {
         }
     }
 
-    /** 把轮盘扩展项的选择转发给注册它的插件（Messenger channel `vrc-panel/wheel-event`）。 */
+    /** 把轮盘扩展项/子项的选择转发给所属插件（Messenger channel `vrc-panel/wheel-event`）。 */
     private suspend fun dispatchWheelEntry(key: String) {
         val entry = wheelMutex.withLock { wheelEntries[key] }
-        if (entry == null) {
-            Log.warn("未找到轮盘扩展项：$key")
-            return
-        }
-        val owner = entry.key.substringBefore('.')
-        if (owner.isBlank() || owner == entry.key) {
-            Log.warn("轮盘扩展项缺少插件前缀：${entry.key}")
+        val owner = key.substringBefore('.')
+        if (owner.isBlank() || owner == key) {
+            Log.warn("轮盘项缺少插件前缀：$key")
             return
         }
         val payload = json.encodeToString(
             VrcPanelWheelEvent.serializer(),
-            VrcPanelWheelEvent(key = entry.key, action = entry.action, arg = entry.arg),
+            VrcPanelWheelEvent(key = key, action = entry?.action ?: "invoke", arg = entry?.arg.orEmpty()),
         ).encodeToByteArray()
         runCatching {
             context?.server?.messenger?.post(
                 Message(target = owner, channel = WHEEL_EVENT_CHANNEL, payload = payload),
             )
         }.onFailure { Log.warn("转发轮盘事件到 $owner 失败：${it.message}") }
-        Log.info("轮盘扩展项：${entry.label} → $owner")
+        Log.info("轮盘子项：${entry?.label ?: key} → $owner")
     }
 
     /** 轮盘「主菜单」：切回 VRC Panel 主页面并让 SteamVR Dashboard 打开世界内主面板。 */
@@ -1308,13 +1462,17 @@ class VrcPanelPlugin : Plugin {
             return
         }
         if (service.toggleMute()) {
+            micMuted = !micMuted
             lastError = ""
-            noticeText = "已通过 OSC 切换静音"
-            Log.info("OSC 静音切换已发送：/input/Voice 1 → 0")
+            noticeText = if (micMuted) "麦克风已关闭" else "麦克风已开启"
+            Log.info("OSC 静音切换已发送：/input/Voice → ${if (micMuted) "静音" else "开启"}")
+            pushWheelItems()
+            showToast(noticeText)
         } else {
             lastError = "OSC 静音切换发送失败：${service.lastError.ifBlank { "请确认游戏内已开启 OSC" }}"
             noticeText = ""
             Log.warn("OSC 静音切换发送失败：${service.lastError}")
+            showToast(lastError)
         }
         scheduleUiSync()
     }
@@ -1469,6 +1627,7 @@ class VrcPanelPlugin : Plugin {
         }.onFailure {
             Log.warn("保存设置失败：${it.message}")
         }
+        scheduleWheelItemsPush()
     }
 
     @OptIn(ExperimentalForeignApi::class)
@@ -1489,6 +1648,47 @@ class VrcPanelPlugin : Plugin {
         const val SECTION = "vrcpanel"
         const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
         private const val WHEEL_ENTRY_ACTION = "wheel-entry"
+        private const val TOAST_KEY = "vrc-panel.toast"
+        private val TOAST_RML = """
+            <rml>
+            <head>
+                <title>VRC Panel Toast</title>
+                <!--STYLE-->
+            </head>
+            <body data-model="surface">
+                <div class="toast">
+                    <div class="toast-text">{{ title }}</div>
+                </div>
+            </body>
+            </rml>
+        """.trimIndent()
+        private val TOAST_RCSS = """
+            body {
+                margin: 0;
+                padding: 0;
+                width: 100%;
+                height: 100%;
+                font-family: vrcpanel-ui;
+                background-color: transparent;
+            }
+            .toast {
+                position: absolute;
+                left: 28dp;
+                right: 28dp;
+                top: 14dp;
+                bottom: 14dp;
+                border-radius: 28dp;
+                background-color: rgba(45, 27, 58, 224);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+            .toast-text {
+                font-size: 26dp;
+                color: #fff9fd;
+                text-align: center;
+            }
+        """.trimIndent()
         private const val WHEEL_EXTENSION_LIMIT = 8
         private const val WEBVIEW_ID = "webview"
         private const val WEBVIEW_COMMAND_CHANNEL = "webview.command"

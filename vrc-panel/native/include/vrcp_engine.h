@@ -186,6 +186,11 @@ VRCP_ENGINE_API int32_t vrcp_haptic_pulse(int32_t hand, double duration_seconds)
 /* ------------------------------------------------------------------------- */
 
 #define VRCP_WHEEL_SLOT_COUNT 8
+#define VRCP_WHEEL_CHILD_MAX 32
+
+/* 事件类型：0 = 松开执行后立即关闭轮盘；1 = 多次点击（松开触发但不关闭，可连续点击循环） */
+#define VRCP_WHEEL_KIND_SINGLE 0
+#define VRCP_WHEEL_KIND_MULTI 1
 
 typedef struct vrcp_wheel_slot {
     char id[64];           /* 注册表项 id；空串表示该扇区留空（不显示、不可选、不触发高亮与震动） */
@@ -194,10 +199,31 @@ typedef struct vrcp_wheel_slot {
     char icon[260];        /* 图标名（ui/icons/<icon>.tga）或 32 位 TGA 绝对路径；空串不显示图标 */
     char action[64];       /* 选中时经 action 回调回传的动作名；空串时回退 id */
     char arg[128];         /* 动作参数，可为空 */
+    int32_t kind;          /* VRCP_WHEEL_KIND_SINGLE / VRCP_WHEEL_KIND_MULTI */
+    int32_t has_submenu;   /* 非 0 时悬停显示外层子菜单；正对槽位默认复用本项作为默认动作 */
 } vrcp_wheel_slot;
+
+/* 外层子菜单项：占用父扇区方向外侧的 16 槽位之一（offset=0 正对默认动作，±1..±7 两侧，±8 对面）。 */
+typedef struct vrcp_wheel_child {
+    int32_t parent_slot;   /* 所属主扇区 0..7 */
+    int32_t offset;        /* 相对正对槽位的偏移（半格 22.5°）；0 表示正对主项默认动作 */
+    int32_t kind;          /* VRCP_WHEEL_KIND_SINGLE / VRCP_WHEEL_KIND_MULTI */
+    char id[64];
+    char label[64];
+    char description[128];
+    char icon[260];
+    char action[64];
+    char arg[128];
+} vrcp_wheel_child;
 
 /* 按扇区槽位索引替换全部 8 项；count < 8 时余下槽位留空，count 超过 8 截断。 */
 VRCP_ENGINE_API int32_t vrcp_wheel_set_slots(const vrcp_wheel_slot* slots, int32_t count);
+
+/* 替换全部外层子菜单项（跨父扇区合计最多 VRCP_WHEEL_CHILD_MAX 项）；count = 0 清空。 */
+VRCP_ENGINE_API int32_t vrcp_wheel_set_children(const vrcp_wheel_child* children, int32_t count);
+
+/* 主菜单 / 子菜单边界坡强度倍率（1 = 无坡，越大跨层越费力）；自动夹紧到 1~20，任意线程可调。 */
+VRCP_ENGINE_API int32_t vrcp_wheel_set_boundary_strength(double strength);
 
 #ifdef __cplusplus
 }

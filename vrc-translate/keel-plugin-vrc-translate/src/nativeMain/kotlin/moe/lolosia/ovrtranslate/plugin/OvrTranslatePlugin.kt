@@ -52,6 +52,8 @@ class OvrTranslatePlugin : Plugin {
     @Volatile
     private var wheelLabel = ""
     @Volatile
+    private var wheelMenuSig = ""
+    @Volatile
     private var wheelErrorNoted = false
     private var chatboxJob: Job? = null
     private var overlayJob: Job? = null
@@ -209,6 +211,7 @@ class OvrTranslatePlugin : Plugin {
         val currentPanel = panel
         panel = null
         wheelLabel = ""
+        wheelMenuSig = ""
         wheelErrorNoted = false
         if (currentPanel != null) {
             // 插件 scope 正在停止，不能挂在它下面移除 surface / 轮盘项；用独立作用域完成一次清理
@@ -227,13 +230,15 @@ class OvrTranslatePlugin : Plugin {
             val event = runCatching {
                 json.decodeFromString(VrcPanelWheelEvent.serializer(), message.payload.decodeToString())
             }.getOrNull() ?: return ByteArray(0)
-            if (event.key == WHEEL_KEY && event.action == WHEEL_ACTION) {
-                val ctx = context
-                if (ctx != null) {
-                    ctx.scope.launch(ctx.dispatchers.io) { toggleFromWheel() }
-                } else {
-                    Log.warn("轮盘切换翻译失败：插件尚未就绪")
-                }
+            val ctx = context
+            if (ctx == null) {
+                Log.warn("轮盘翻译动作失败：插件尚未就绪")
+                return ByteArray(0)
+            }
+            when (event.key) {
+                WHEEL_KEY, "vrc-translate.open" -> ctx.scope.launch(ctx.dispatchers.io) { toggleFromWheel() }
+                "vrc-translate.remote-language" -> ctx.scope.launch(ctx.dispatchers.io) { cycleLanguageFromWheel(true) }
+                "vrc-translate.output-language" -> ctx.scope.launch(ctx.dispatchers.io) { cycleLanguageFromWheel(false) }
             }
             return ByteArray(0)
         }
@@ -266,25 +271,112 @@ class OvrTranslatePlugin : Plugin {
                 Log.info("轮盘切换翻译：开启")
             }
         }
-        syncWheelEntry(engine?.isRunning() == true)
+        val running = engine?.isRunning() == true
+        syncWheelEntry(running)
+        runCatching { panel?.showToast(if (running) "翻译：已开启" else "翻译：已关闭", 1800) }
+            .onFailure { Log.warn("显示翻译 Toast 失败：${it.message}") }
     }
 
-    /** 注册/更新轮盘扩展项标签（翻译：开/关）；标签未变化时不重复调用。 */
+    /** 轮盘多点击语言项：轮到下一个选项并持久化。 */
+    private suspend fun cycleLanguageFromWheel(remote: Boolean) {
+        val next = if (remote) {
+            val options = listOf("auto", "zh", "en", "ja")
+            val current = settings.systemLanguage.lowercase().let { if (it in options) it else "auto" }
+            val target = options[(options.indexOf(current) + 1) % options.size]
+            settings.copy(systemLanguage = target)
+        } else {
+            val options = listOf("ja", "en")
+            val current = settings.micTargetLanguage.lowercase().let { if (it in options) it else "en" }
+            val target = options[(options.indexOf(current) + 1) % options.size]
+            settings.copy(micTargetLanguage = target)
+        }
+        applySettings(next)
+        Log.info(
+            if (remote) "轮盘切换远端语言：${remoteLanguageLabel(settings.systemLanguage)}"
+            else "轮盘切换输出语言：${outputLanguageLabel(settings.micTargetLanguage)}",
+        )
+    }
+
+    private fun remoteLanguageLabel(code: String): String = when (code.lowercase()) {
+        "zh", "cn" -> "中文"
+        "en" -> "英文"
+        "ja", "jp" -> "日语"
+        else -> "自动"
+    }
+
+    private fun outputLanguageLabel(code: String): String = when (code.lowercase()) {
+        "ja", "jp" -> "日语"
+        else -> "英语"
+    }
+
+    /** 注册/更新轮盘扩展项标签（翻译：开/关）以及「实时翻译」主项的子菜单与状态。 */
     private suspend fun syncWheelEntry(running: Boolean) {
         val target = panel ?: return
         val label = if (running) "翻译：开" else "翻译：关"
-        if (label == wheelLabel) return
-        val error = runCatching {
-            target.registerWheelEntry(
-                VrcPanelWheelEntry(key = WHEEL_KEY, label = label, action = WHEEL_ACTION),
-            )
-        }.getOrElse { it.message ?: "注册轮盘项失败" }
+        if (label != wheelLabel) {
+            val error = runCatching {
+                target.registerWheelEntry(
+                    VrcPanelWheelEntry(key = WHEEL_KEY, label = label, action = WHEEL_ACTION),
+                )
+            }.getOrElse { it.message ?: "注册轮盘项失败" }
+            if (error.isBlank()) {
+                wheelLabel = label
+                wheelErrorNoted = false
+            } else if (!wheelErrorNoted) {
+                wheelErrorNoted = true
+                Log.warn("注册翻译轮盘项失败：$error")
+            }
+        }
+        syncWheelMenu(running)
+    }
+
+    private suspend fun syncWheelMenu(running: Boolean) {
+        val target = panel ?: return
+        val state = if (running) "已开启" else "已关闭"
+        val remote = remoteLanguageLabel(settings.systemLanguage)
+        val output = outputLanguageLabel(settings.micTargetLanguage)
+        val signature = "$state|$remote|$output"
+        if (signature == wheelMenuSig) return
+        val menu = VrcPanelWheelMenu(
+            id = "vrc-translate.open",
+            label = "实时翻译",
+            description = "翻译：$state",
+            icon = "bi-translate",
+            children = listOf(
+                VrcPanelWheelChild(
+                    offset = 0,
+                    label = "翻译开关",
+                    description = state,
+                    icon = "bi-translate",
+                    action = "wheel-entry",
+                    arg = "vrc-translate.toggle",
+                    kind = 0,
+                ),
+                VrcPanelWheelChild(
+                    offset = 1,
+                    label = "远端语言",
+                    description = remote,
+                    icon = "bi-translate",
+                    action = "wheel-entry",
+                    arg = "vrc-translate.remote-language",
+                    kind = 1,
+                ),
+                VrcPanelWheelChild(
+                    offset = -1,
+                    label = "输出语言",
+                    description = output,
+                    icon = "bi-translate",
+                    action = "wheel-entry",
+                    arg = "vrc-translate.output-language",
+                    kind = 1,
+                ),
+            ),
+        )
+        val error = runCatching { target.updateWheelMenu(menu) }.getOrElse { it.message ?: "更新轮盘菜单失败" }
         if (error.isBlank()) {
-            wheelLabel = label
-            wheelErrorNoted = false
-        } else if (!wheelErrorNoted) {
-            wheelErrorNoted = true
-            Log.warn("注册翻译轮盘项失败：$error")
+            wheelMenuSig = signature
+        } else {
+            Log.warn("更新翻译轮盘菜单失败：$error")
         }
     }
 
@@ -434,6 +526,10 @@ class OvrTranslatePlugin : Plugin {
         }
         if (modelChanged) {
             ensureModel(context, whisperDataDir, modelFile)
+        }
+        context.scope.launch(context.dispatchers.io) {
+            runCatching { syncWheelMenu(engine?.isRunning() == true) }
+                .onFailure { Log.warn("同步翻译轮盘状态失败：${it.message}") }
         }
     }
 
