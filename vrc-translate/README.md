@@ -38,7 +38,7 @@
   - `core/` / `ui/`：共享设置与状态模型、Compose wasmJs 控制面板（只保留业务开关/语种/LLM 配置，不再含 OSC 端点与悬浮窗几何参数）。
   - `keel-plugin-vrc-translate/`：keel 插件，负责资源物化、配置持久化、引擎与面板生命周期、ASR 模型自动下载、向 `vrc-panel` 注册 `vrc-translate.main` surface 并每 300ms 推送 ViewModel、处理 `vrc-panel/overlay-event` 事件；向 VRC Panel 轮盘注册表注册动态项 `vrc-translate.toggle`（默认不占扇区，用户可在设置中勾选显示）（标签 `翻译：开/关`），通过 channel `vrc-panel/wheel-event` 的 `VrcPanelWheelEvent` 切换引擎启停并同步标签。
 - 聊天框 OSC：强依赖 `vrc-panel`，经 `vrcPanelPlugin.sendChatbox(...)` 复用其 OSC 通道（含路由表）；原生层无 UDP 回退。
-- 默认大模型配置取自 AUTODL 上的 `DeepSeek-V4.1-Flash-1017`，默认显式 HTTP 代理为 `http://127.0.0.1:7890`（可在面板中修改或留空直连）。
-- whisper 运行器随插件打包；`ggml-base.bin` 首次启动时自动下载到插件数据目录的 `whisper/` 下。
+- 默认大模型端点为 AUTODL 上的 `DeepSeek-V4.1-Flash-1017`，API Key 不写入仓库也不设默认值，请在控制面板（API Key 密码框）或插件配置中填写；默认显式 HTTP 代理为 `http://127.0.0.1:7890`（可在面板中修改或留空直连）。
+- whisper 运行器（whisper.cpp b5907）由 `tools/thirdparty/manifest.json` + `fetch.ps1` 按 SHA-256 拉取到 `.cache/thirdparty/whisper-windows/b5907/` 后再复制进插件资源打包，仓库不提交其二进制；`ggml-base.bin` 首次启动时自动下载到插件数据目录的 `whisper/` 下。第三方依赖与许可见根 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 - 构建单文件可执行程序：`.\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelExecutableMingwX64`，产物在 `vrc-translate/keel-plugin-vrc-translate/build/keel/mingwX64/OvrTranslate.exe`；单 exe 内嵌 `vrc-panel`，不含 `ovr-mock-plugin`。
 - 开发联调：`keelRun` 自动先打包并同进程加载同仓 `vrc-panel` 与 `ovr-mock-plugin`；把 `vrc-panel` 运行模式设为「桌面调试模式（ovr-mock）」即可无 VR 调试。

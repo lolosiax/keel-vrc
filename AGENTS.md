@@ -26,6 +26,8 @@ keel-vrc/
 ├── gradle.properties
 ├── gradlew / gradlew.bat
 ├── AGENTS.md / README.md
+├── THIRD-PARTY-NOTICES.md       # 全部第三方依赖清单（版本/URL/SHA-256/许可证/接入方式）
+├── tools/thirdparty/            # 构建期第三方清单 manifest.json、fetch.ps1 与 licenses/（上游源码/二进制不入库）
 ├── doc/                         # 系列级文档与项目记忆
 ├── vrc-panel/                   # 插件组：vrc-panel
 │   ├── core/
@@ -78,6 +80,8 @@ keel-vrc/
 - 打开终端：`Message(target = "console", channel = "console", payload = "open".encodeToByteArray())`，不自带终端窗口。
 - 资源同步任务（`copyNative` / `copyUi` / …）必须同时挂到 `keelPackage`、`keelPackageRelease`、`keelPrepareRun`。
 - 退出不调用 `ExitProcess`；`onDisable` 停止后台任务/原生引擎并有界退出。
+- 热路径跨边界载荷用 Protobuf / CBOR 或 `Message` 原始字节通道（如 vrc-vrcft 的 OSC relay），不要用 JSON；大 `ByteArray` 不要塞进 CBOR（kotlinx CBOR 按整数数组编码、约 2 倍膨胀），只把控制字段放 CBOR。
+- `@PublicApi` 生成物（`api/build/generated/keel/api` 的镜像/代理/Key/访问器）属构建产物，不入库、不手改、不复制进源码；同仓消费只依赖 `*-api` 工程。
 - Kotlin 注释里不要出现 `/*`（K/N 块注释可嵌套，打包可能吞掉后续代码）。
 
 ## 4. 第三方与上游依赖规则
@@ -87,9 +91,11 @@ keel-vrc/
   - CMake / Gradle 只能从 `.cache/thirdparty`（或插件 `dataDir`）读取第三方，禁止引用仓库内 `third_party/`、`whisper/` 等目录；缓存缺失时通过 `fetch.ps1 -Name <lib>` 自动拉取；
   - 许可证文本统一放在 `tools/thirdparty/licenses/<lib>/` 并随产物分发；协议适配、映射与业务逻辑放在本仓 Kotlin/C++ 代码里；
   - 在根 `THIRD-PARTY-NOTICES.md` 记录上游名称、版本、下载地址、SHA-256 与许可证，不拷源码；
-  - 当前构建期依赖：`rmlui 6.3`、`freetype 2.15.0`、`nlohmann-json 3.11.3`、`openvr 2.18.4`、`whisper-windows b5907`（具体信息见 manifest）；提交前可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-thirdparty.ps1` 检查是否有第三方文件被误入库。
+  - **许可策略（对齐 `keel/doc/thirdparty-licensing.md`）**：MIT / BSD / ISC / Zlib / BSL / Apache-2.0 / Public Domain / FTL 允许静态或动态；LGPL 只允许动态链接并附许可全文、源码地址与可替换说明；GPL / AGPL、未知许可以及无许可证上游默认拒绝。最终 `.keel` 与单 exe 也必须携带对应 `licenses/` 与合并后的第三方声明；
+  - **项目/插件级 AGENTS 不得放宽或写相反规则**（如「随包第三方源码」「openvr.h 来自某工程拷贝」「按需引入并记录来源」）；发现冲突先修 AGENTS，再改代码；
+  - 当前构建期依赖：`rmlui 6.3`、`freetype 2.15.0`、`nlohmann-json 3.11.3`、`openvr 2.18.4`、`whisper-windows b5907`（具体信息见 manifest）；提交前运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-thirdparty.ps1` 做防回归检查。
 - 只有当确实必须自己写宿主时，才在对应插件目录内提交**我们自己的**最小宿主代码（如 `vrc-vrcft/host-<lang>/`），上游依赖走包管理器或构建时拉取；不要引入上游源码副本。
-- **安全红线**：不读写 VRChat 进程内存、不注入游戏进程；不读取/解密 VRCX 凭据；日志与仓库不出现 cookie / token / 密码 / 真实 API key。
+- **安全红线**：不读写 VRChat 进程内存、不注入游戏进程；不读取/解密 VRCX 凭据；日志与仓库不出现 cookie / token / 密码 / 真实 API key / 内网地址；**代码默认值里也不得写真实 API key**，示例一律用空串或占位符，由配置/用户输入提供。
 
 ## 5. 构建与验证（从仓库根执行）
 
@@ -132,7 +138,7 @@ keel-vrc/
 - 注释只解释「为什么 / 约束 / 不变量」，不写改动历史；用 KDoc。
 - 一个 `.kt` 一个顶层类型（class / object / interface / enum）；嵌套类随宿主；`private` 顶层辅助声明不受限。
 - 展示文案只在一处维护。
-- 凭据、cookie、token、真实 API key、内网地址不入库；示例用占位符。
+- 凭据、cookie、token、真实 API key、内网地址不入库（含 Kotlin/C++/JSON 默认值与历史提交）；示例用占位符；如曾提交真实凭据，必须移除默认值、轮换密钥并按需改写历史。
 
 ## 7. 进一步阅读
 
