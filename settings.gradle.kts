@@ -57,6 +57,5 @@ include(":vrc-translate:ui")
 include(":vrc-translate:native")
 include(":vrc-translate:keel-plugin-vrc-translate")
 
-// ovr-mock-plugin：开发调试用 OpenVR 运行时模拟器（mock openvr_api.dll + 键鼠虚拟手柄）
-include(":ovr-mock-plugin:native")
-include(":ovr-mock-plugin:keel-plugin-ovr-mock")
+// 开发调试用 ovr-mock-plugin 已迁至 sibling 仓库 ../keel-xr（可用 -Pkeel.xr.dir=<path> 覆盖）；
+// keelPrepareRun 会自动构建并加载其 .keel，不进入本仓发行包。

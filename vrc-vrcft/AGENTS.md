@@ -113,7 +113,7 @@ keel-vrc/
 ```
 
 - 前置：`E:\Dev\Kotlin\keel` 已 `publishAllToMavenLocal`；同仓 `:vrc-panel:keel-plugin-vrcpanel:keelApiGenerate` 由 `:vrc-panel:vrc-panel-api` 自动依赖；构建薄宿主需要 PATH 中有 .NET SDK 10（`dotnet`）。
-- `runPluginFile` 同时指向 `vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel` 与 `ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel`（vrc-panel 的开发桌面模式需要 ovr-mock 物化 mock `openvr_api.dll`），`keelPrepareRun` 显式依赖两者打包。
+- `runPluginFile` 同时指向同仓 `vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel` 与 sibling `../keel-xr/ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel`（可用 `-Pkeel.xr.dir=<path>` 覆盖；vrc-panel 的开发桌面模式需要 ovr-mock 物化 mock `openvr_api.dll`），`keelPrepareRun` 显式依赖 vrc-panel 打包与根任务 `keelXrOvrMockPackage`。
 - 开发配置：`build/keel-run/config/plugins/<id>.yaml` 按 section 嵌套，例如 `vrcpanel:\n  runtimeMode: desktop`、`vrcft:\n  enabled: true`（section 与 `@UiApi`/配置 section 同名；flat 写法会被当成缺省）。
 - 配置阶段 `keel-plugin-gradle-plugin` 可能提示 `plugin.json 的 requires 里有未登记的能力：vrc-panel`：这是其内置能力映射表不含第三方插件 id 所致；`runPluginFile` 已提供同仓 `.keel`，不影响运行。
 - `keelRun` 不带 `-Pkeel.run.serveMs=...` 时保持运行；带 `9000` 会在 9 秒后自动退出。

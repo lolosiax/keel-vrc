@@ -46,7 +46,7 @@
       "file": "openvr.h",
       "license": "BSD-3-Clause",
       "licenseFiles": ["tools/thirdparty/licenses/openvr/LICENSE"],
-      "usedBy": "vrc-panel/native（OpenVR 2.18.4 头文件，与 SteamVR/ovr-mock 对接）"
+      "usedBy": "vrc-panel/native（OpenVR 2.18.4 头文件，与 SteamVR 对接；ovr-mock-plugin 已迁至 keel-xr）"
     },
     "whisper-windows": {
       "version": "b5907",

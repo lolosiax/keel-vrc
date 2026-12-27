@@ -41,7 +41,7 @@ JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；构建薄�
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 ```
 
-`keelRun` 会自动先打包并加载同仓 `vrc-panel` 的 `.keel`、`ovr-mock-plugin`、`keel-plugin-webview` 与 `keel-plugin-console`。打包产物 `.keel` 约 9MB（主要是 Compose wasm；宿主与 VRCFT Core 约 1.2MB），不再打包官方 WinUI 与完整 .NET 运行时。
+`keelRun` 会自动先打包并加载同仓 `vrc-panel` 的 `.keel`、sibling `../keel-xr` 的 `ovr-mock-plugin`、`keel-plugin-webview` 与 `keel-plugin-console`。打包产物 `.keel` 约 9MB（主要是 Compose wasm；宿主与 VRCFT Core 约 1.2MB），不再打包官方 WinUI 与完整 .NET 运行时。
 
 ## 使用
 

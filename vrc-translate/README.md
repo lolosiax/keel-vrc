@@ -41,4 +41,4 @@
 - 默认大模型端点为 AUTODL 上的 `DeepSeek-V4.1-Flash-1017`，API Key 不写入仓库也不设默认值，请在控制面板（API Key 密码框）或插件配置中填写；默认显式 HTTP 代理为 `http://127.0.0.1:7890`（可在面板中修改或留空直连）。
 - whisper 运行器（whisper.cpp b5907）由 `tools/thirdparty/manifest.json` + `fetch.ps1` 按 SHA-256 拉取到 `.cache/thirdparty/whisper-windows/b5907/` 后再复制进插件资源打包，仓库不提交其二进制；`ggml-base.bin` 首次启动时自动下载到插件数据目录的 `whisper/` 下。第三方依赖与许可见根 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 - 构建单文件可执行程序：`.\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelExecutableMingwX64`，产物在 `vrc-translate/keel-plugin-vrc-translate/build/keel/mingwX64/OvrTranslate.exe`；单 exe 内嵌 `vrc-panel`，不含 `ovr-mock-plugin`。
-- 开发联调：`keelRun` 自动先打包并同进程加载同仓 `vrc-panel` 与 `ovr-mock-plugin`；把 `vrc-panel` 运行模式设为「桌面调试模式（ovr-mock）」即可无 VR 调试。
+- 开发联调：`keelRun` 自动先打包并同进程加载同仓 `vrc-panel` 与 sibling `../keel-xr` 的 `ovr-mock-plugin`（可用 `-Pkeel.xr.dir=<path>` 覆盖）；把 `vrc-panel` 运行模式设为「桌面调试模式（ovr-mock）」即可无 VR 调试。

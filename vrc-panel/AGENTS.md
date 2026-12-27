@@ -13,7 +13,7 @@
 - 形态：**C/C++ 混合 + OpenVR** 的 Keel 工程：K/N 插件 + Compose wasmJs 配置面板 + `keel-plugin-webview` 通用 WebView2 壳 + 原生 DLL `vrcp_engine.dll`（OpenVR 悬浮窗 / RmlUi 离屏渲染 / 通用 surface 管理 / VR 输入）。
   - `vrcp_engine.dll` **只保留 OpenVR 后端**：创建 SteamVR Dashboard 悬浮窗（世界内 active 主菜单，`ShowDashboard` 唤出，激光指针可交互）、可选旧 HMD 跟随悬浮窗（`overlayEnabled` 默认 `false`）与轮盘悬浮窗。**默认把同进程 `keel-webview` 的实时 WebView 画面镜像到 Dashboard 悬浮窗**（`dashboardView = "webview"`，所有插件页面与开关都能在 VR 内操作，鼠标事件经 DevTools Protocol 注入页面）；RmlUi 渲染到 D3D11 离屏纹理后以 `TextureType_DirectX` 提交 `IVROverlay`，用于回退主面板、轮盘与插件 surface。旧桌面预览窗口（`vrcp_ui.cpp` / `displayMode=window`）已删除。
   - 轮盘为扁平 8 扇区注册表（0=右逆时针每 45°）：默认静音 / 主菜单 / 社交 / 实时翻译 / 面捕设置 / 服装设置，6、7 留空；扇区槽位由插件侧注册表经 `vrcp_wheel_set_slots` 推送，用户可在设置里自由勾选、排序与覆盖图标（`wheelLayout` / `wheelIcons`），空扇区不显示、不参与高亮/确认/震动。
-  - 无 VR 调试由配置 `runtimeMode = "vr" | "desktop"` 决定：`vr` 使用真实 SteamVR 的 `openvr_api.dll`；`desktop` 加载开发用 `ovr-mock-plugin`（通过 `runPluginFile` 只进开发启动）物化的 mock `openvr_api.dll`。发行 exe 不含 mock，选择 `desktop` 时给出明确错误，不会回退桌面窗口。
+  - 无 VR 调试由配置 `runtimeMode = "vr" | "desktop"` 决定：`vr` 使用真实 SteamVR 的 `openvr_api.dll`；`desktop` 加载 sibling `../keel-xr` 仓库的开发用 `ovr-mock-plugin`（通过 `runPluginFile` 只进开发启动）物化的 mock `openvr_api.dll`。发行 exe 不含 mock，选择 `desktop` 时给出明确错误，不会回退桌面窗口。
   - 操作面板只在 VR 悬浮窗中，默认直接镜像 Keel WebView 控制面板（Compose wasmJs 页面：VRC Panel / VRCFT / Translate 等统一入口）；WebView 不可用或超时无帧时回退内置 RmlUi 面板。`dashboardView` 可选 `webview`（默认）/ `native`。
 - 交付形态：单 exe `VrcPanel.exe`（`appId = "Keel"`、`dataMode = USERDATA`，数据根 `%LOCALAPPDATA%\Keel`）；另支持 `Keel.exe --plugins plugins` 目录模式。
 - 长驻边界：

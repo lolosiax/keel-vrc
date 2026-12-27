@@ -22,9 +22,10 @@ keel {
             rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")
                 .absolutePath,
         )
-        // 开发调试：vrc-panel 的 desktop 模式依赖 ovr-mock-plugin 物化 mock openvr_api.dll（不进发行包）
+        // 开发调试：vrc-panel 的 desktop 模式依赖 keel-xr 的 ovr-mock-plugin 物化 mock openvr_api.dll（不进发行包）
+        val keelXrDir = rootProject.file((rootProject.findProperty("keel.xr.dir") as String?) ?: "../keel-xr")
         runPluginFile(
-            rootProject.file("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
+            keelXrDir.resolve("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
                 .absolutePath,
         )
     }
@@ -120,8 +121,8 @@ tasks.matching {
     dependsOn(copyUi, copyVrcft)
 }
 
-// 联调依赖的 vrc-panel / ovr-mock .keel 来自同仓构建，先打包避免用到过期产物
+// 联调依赖的 vrc-panel .keel 来自同仓构建，ovr-mock 来自 sibling keel-xr，先打包避免用到过期产物
 tasks.matching { it.name == "keelPrepareRun" }.configureEach {
     dependsOn(":vrc-panel:keel-plugin-vrcpanel:keelPackage")
-    dependsOn(":ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage")
+    dependsOn(rootProject.tasks.named("keelXrOvrMockPackage"))
 }
