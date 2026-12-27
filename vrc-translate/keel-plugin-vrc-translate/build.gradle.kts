@@ -108,10 +108,30 @@ val copyUi by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/pluginResources/ui"))
 }
 
+val thirdpartyManifest = rootProject.file("tools/thirdparty/manifest.json")
+val thirdpartyVersions = (groovy.json.JsonSlurper().parse(thirdpartyManifest) as Map<*, *>)["libraries"] as Map<*, *>
+val whisperVersion = (thirdpartyVersions["whisper-windows"] as Map<*, *>)["version"] as String
+val whisperCacheDir = rootProject.layout.projectDirectory.dir(".cache/thirdparty/whisper-windows/$whisperVersion")
+
+val fetchWhisper by tasks.registering(Exec::class) {
+    group = "keel"
+    description = "按 tools/thirdparty/manifest.json 下载并校验 whisper.cpp Windows 运行时"
+    workingDir = rootProject.projectDir
+    inputs.file(thirdpartyManifest)
+    inputs.file(rootProject.file("tools/thirdparty/fetch.ps1"))
+    outputs.dir(whisperCacheDir)
+    commandLine(
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("tools/thirdparty/fetch.ps1").absolutePath,
+        "-Name", "whisper-windows",
+    )
+}
+
 val copyWhisper by tasks.registering(Sync::class) {
     group = "keel"
     description = "把 whisper-cli 与依赖 DLL 复制进插件资源目录"
-    from(rootProject.layout.projectDirectory.dir("vrc-translate/native/whisper"))
+    dependsOn(fetchWhisper)
+    from(whisperCacheDir)
     into(layout.buildDirectory.dir("generated/pluginResources/whisper"))
 }
 

@@ -82,11 +82,12 @@ keel-vrc/
 
 ## 4. 第三方与上游依赖规则
 
-- 第三方上游（VRCFT 等）的源码不入库、不做 vendor。需要用到时以“外部运行时/二进制依赖”方式接入：
-  - 固定版本 + 校验信息（版本号、下载地址、SHA-256）与拉取/校验脚本放在 `tools/thirdparty/`，下载产物落到 `.gitignore` 的缓存目录或插件 `dataDir`；
-  - 允许用户在设置里指定本机安装路径；
-  - 协议适配、映射与业务逻辑放在本仓 Kotlin 代码里；
-  - 在根 `THIRD-PARTY-NOTICES.md` 记录上游名称、版本、许可证与官网，不拷源码。
+- 第三方上游（VRCFT、RmlUi、FreeType、nlohmann/json、OpenVR 头文件、whisper.cpp 等）的源码/单头文件/预编译二进制**一律不入库、不做 vendor**。需要用到时以“外部运行时/二进制依赖”方式接入：
+  - 固定版本 + 校验信息（版本号、下载地址、SHA-256、大小）统一登记在 `tools/thirdparty/manifest.json`（VRCFT 为 `tools/thirdparty/vrcft.json`），由 `tools/thirdparty/fetch.ps1` / `fetch-vrcft.ps1` 拉取校验到 `.gitignore` 的 `.cache/thirdparty/<lib>/<version>/` 或插件 `dataDir`；
+  - CMake / Gradle 只能从 `.cache/thirdparty`（或插件 `dataDir`）读取第三方，禁止引用仓库内 `third_party/`、`whisper/` 等目录；缓存缺失时通过 `fetch.ps1 -Name <lib>` 自动拉取；
+  - 许可证文本统一放在 `tools/thirdparty/licenses/<lib>/` 并随产物分发；协议适配、映射与业务逻辑放在本仓 Kotlin/C++ 代码里；
+  - 在根 `THIRD-PARTY-NOTICES.md` 记录上游名称、版本、下载地址、SHA-256 与许可证，不拷源码；
+  - 当前构建期依赖：`rmlui 6.3`、`freetype 2.15.0`、`nlohmann-json 3.11.3`、`openvr 2.18.4`、`whisper-windows b5907`（具体信息见 manifest）；提交前可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/check-thirdparty.ps1` 检查是否有第三方文件被误入库。
 - 只有当确实必须自己写宿主时，才在对应插件目录内提交**我们自己的**最小宿主代码（如 `vrc-vrcft/host-<lang>/`），上游依赖走包管理器或构建时拉取；不要引入上游源码副本。
 - **安全红线**：不读写 VRChat 进程内存、不注入游戏进程；不读取/解密 VRCX 凭据；日志与仓库不出现 cookie / token / 密码 / 真实 API key。
 

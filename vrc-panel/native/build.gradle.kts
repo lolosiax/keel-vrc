@@ -85,10 +85,34 @@ fun visualStudioGenerator(): String {
 val cmake by lazy { cmakeExecutable() }
 val generator by lazy { visualStudioGenerator() }
 
+val thirdpartyManifest = rootProject.file("tools/thirdparty/manifest.json")
+val thirdpartyCache = rootProject.layout.projectDirectory.dir(".cache/thirdparty")
+val thirdpartyVersions = (groovy.json.JsonSlurper().parse(thirdpartyManifest) as Map<*, *>)["libraries"] as Map<*, *>
+fun thirdpartyVersion(lib: String): String = (thirdpartyVersions[lib] as Map<*, *>)["version"] as String
+
+val fetchThirdparty by tasks.registering(Exec::class) {
+    group = "native"
+    description = "按 tools/thirdparty/manifest.json 下载并校验 RmlUi/FreeType/OpenVR"
+    workingDir = rootProject.projectDir
+    inputs.file(thirdpartyManifest)
+    inputs.file(rootProject.file("tools/thirdparty/fetch.ps1"))
+    outputs.dirs(
+        thirdpartyCache.dir("rmlui/${thirdpartyVersion("rmlui")}"),
+        thirdpartyCache.dir("freetype/${thirdpartyVersion("freetype")}"),
+        thirdpartyCache.dir("openvr/${thirdpartyVersion("openvr")}"),
+    )
+    commandLine(
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("tools/thirdparty/fetch.ps1").absolutePath,
+        "-Name", "rmlui,freetype,openvr",
+    )
+}
+
 val nativeConfigure by tasks.registering(Exec::class) {
     group = "native"
     description = "用 CMake 配置原生工程（Visual Studio / x64）"
     onlyIf { isWindows }
+    dependsOn(fetchThirdparty)
     inputs.file(cmakeSource.file("CMakeLists.txt"))
     outputs.file(cmakeBuild.map { it.file("CMakeCache.txt") })
     commandLine(
@@ -97,6 +121,7 @@ val nativeConfigure by tasks.registering(Exec::class) {
         "-B", cmakeBuild.get().asFile.absolutePath,
         "-G", generator,
         "-A", "x64",
+        "-DVRCP_THIRDPARTY_DIR=${thirdpartyCache.asFile.absolutePath}",
     )
 }
 
@@ -109,7 +134,6 @@ val nativeBuild by tasks.registering(Exec::class) {
     inputs.dir(cmakeSource.dir("src"))
     inputs.dir(cmakeSource.dir("include"))
     inputs.dir(cmakeSource.dir("tools"))
-    inputs.dir(cmakeSource.dir("third_party"))
     outputs.dir(releaseDir)
     commandLine(
         cmake,

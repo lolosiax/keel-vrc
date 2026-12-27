@@ -9,11 +9,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # ---------------------------------------------------------------------------
-# 第三方源码（静态库，随 DLL 一起链接，不入插件资源）
+# 第三方源码（构建期由 tools/thirdparty/manifest.json 下载校验到 .cache/thirdparty，不入库）
 #   - FreeType 2.15.0：RmlUi 的字体引擎（只保留字形解析，关掉 PNG/BZip2/HarfBuzz/Brotli）
 #   - RmlUi 6.3：RML/RCSS 布局与数据绑定；Win32 + DX11 后端源码在 Backends/ 下直接编进目标
-# 来源与许可见 third_party/README.md
+#   - OpenVR 2.18.4 头文件
+# 来源与许可见 tools/thirdparty/manifest.json 与根 THIRD-PARTY-NOTICES.md
 # ---------------------------------------------------------------------------
+set(VRCP_THIRDPARTY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/thirdparty" CACHE PATH "thirdparty cache root")
+set(FREETYPE_SOURCE_DIR "${VRCP_THIRDPARTY_DIR}/freetype/2.15.0")
+set(RMLUI_SOURCE_DIR "${VRCP_THIRDPARTY_DIR}/rmlui/6.3")
+set(OPENVR_INCLUDE_DIR "${VRCP_THIRDPARTY_DIR}/openvr/2.18.4")
+if(NOT EXISTS "${RMLUI_SOURCE_DIR}/CMakeLists.txt" OR NOT EXISTS "${FREETYPE_SOURCE_DIR}/CMakeLists.txt" OR NOT EXISTS "${OPENVR_INCLUDE_DIR}/openvr.h")
+    message(FATAL_ERROR "缺少第三方缓存；请在仓库根执行 tools/thirdparty/fetch.ps1 -Name rmlui,freetype,openvr")
+endif()
+
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
@@ -27,7 +36,7 @@ set(FT_REQUIRE_BZIP2 OFF CACHE BOOL "" FORCE)
 set(FT_REQUIRE_PNG OFF CACHE BOOL "" FORCE)
 set(FT_REQUIRE_HARFBUZZ OFF CACHE BOOL "" FORCE)
 set(FT_REQUIRE_BROTLI OFF CACHE BOOL "" FORCE)
-add_subdirectory(third_party/freetype EXCLUDE_FROM_ALL)
+add_subdirectory("${FREETYPE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/third_party/freetype" EXCLUDE_FROM_ALL)
 
 # RmlUi 通过 find_package(Freetype) 找 Freetype::Freetype；直接指向源码子目录的接口目标
 if(NOT TARGET Freetype::Freetype)
@@ -43,12 +52,12 @@ set(RMLUI_LUA_BINDINGS OFF CACHE BOOL "" FORCE)
 set(RMLUI_LOTTIE_PLUGIN OFF CACHE BOOL "" FORCE)
 set(RMLUI_SVG_PLUGIN OFF CACHE BOOL "" FORCE)
 set(RMLUI_THIRDPARTY_CONTAINERS ON CACHE BOOL "" FORCE)
-add_subdirectory(third_party/rmlui EXCLUDE_FROM_ALL)
+add_subdirectory("${RMLUI_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/third_party/rmlui" EXCLUDE_FROM_ALL)
 
 # ---------------------------------------------------------------------------
 # 引擎 DLL：桌面预览窗口（临时替代 OpenVR）+ RmlUi 数据绑定 + 后续 OpenVR Overlay
 # ---------------------------------------------------------------------------
-set(RMLUI_BACKEND_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/rmlui/Backends")
+set(RMLUI_BACKEND_DIR "${RMLUI_SOURCE_DIR}/Backends")
 
 add_library(vrcp_engine SHARED
     src/vrcp_engine.cpp
@@ -62,7 +71,7 @@ add_library(vrcp_engine SHARED
 
 target_include_directories(vrcp_engine PRIVATE
     include
-    include/openvr
+    "${OPENVR_INCLUDE_DIR}"
     src
     "${RMLUI_BACKEND_DIR}"
 )

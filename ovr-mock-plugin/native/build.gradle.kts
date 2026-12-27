@@ -69,10 +69,30 @@ fun visualStudioGenerator(): String {
 val cmake by lazy { cmakeExecutable() }
 val generator by lazy { visualStudioGenerator() }
 
+val thirdpartyManifest = rootProject.file("tools/thirdparty/manifest.json")
+val thirdpartyCache = rootProject.layout.projectDirectory.dir(".cache/thirdparty")
+val thirdpartyVersions = (groovy.json.JsonSlurper().parse(thirdpartyManifest) as Map<*, *>)["libraries"] as Map<*, *>
+val openvrVersion = (thirdpartyVersions["openvr"] as Map<*, *>)["version"] as String
+
+val fetchThirdparty by tasks.registering(Exec::class) {
+    group = "native"
+    description = "按 tools/thirdparty/manifest.json 下载并校验 OpenVR 头文件"
+    workingDir = rootProject.projectDir
+    inputs.file(thirdpartyManifest)
+    inputs.file(rootProject.file("tools/thirdparty/fetch.ps1"))
+    outputs.dir(thirdpartyCache.dir("openvr/$openvrVersion"))
+    commandLine(
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("tools/thirdparty/fetch.ps1").absolutePath,
+        "-Name", "openvr",
+    )
+}
+
 val nativeConfigure by tasks.registering(Exec::class) {
     group = "native"
     description = "配置 ovr-mock-plugin 原生工程"
     onlyIf { isWindows }
+    dependsOn(fetchThirdparty)
     inputs.file(cmakeSource.file("CMakeLists.txt"))
     outputs.file(cmakeBuild.map { it.file("CMakeCache.txt") })
     commandLine(
@@ -81,6 +101,7 @@ val nativeConfigure by tasks.registering(Exec::class) {
         "-B", cmakeBuild.get().asFile.absolutePath,
         "-G", generator,
         "-A", "x64",
+        "-DOVR_MOCK_THIRDPARTY_DIR=${thirdpartyCache.asFile.absolutePath}",
     )
 }
 

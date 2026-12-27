@@ -9,6 +9,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # ---------------------------------------------------------------------------
+# 第三方依赖（构建期由 tools/thirdparty/manifest.json 下载校验到 .cache/thirdparty，不入库）
+# ---------------------------------------------------------------------------
+set(OVRT_THIRDPARTY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.cache/thirdparty" CACHE PATH "thirdparty cache root")
+set(NLOHMANN_JSON_INCLUDE_DIR "${OVRT_THIRDPARTY_DIR}/nlohmann-json/3.11.3")
+if(NOT EXISTS "${NLOHMANN_JSON_INCLUDE_DIR}/nlohmann/json.hpp")
+    message(FATAL_ERROR "缺少 nlohmann/json 头文件；请在仓库根执行 tools/thirdparty/fetch.ps1 -Name nlohmann-json")
+endif()
+
+# ---------------------------------------------------------------------------
 # 引擎 DLL：音频采集 + ASR/翻译管线（OpenVR 悬浮窗与 OSC 发送由 vrc-panel 承担）
 # ---------------------------------------------------------------------------
 add_library(ovrt_engine SHARED
@@ -21,7 +30,7 @@ add_library(ovrt_engine SHARED
 target_include_directories(ovrt_engine PRIVATE
     include
     src
-    third_party
+    "${NLOHMANN_JSON_INCLUDE_DIR}"
 )
 
 target_compile_definitions(ovrt_engine PRIVATE

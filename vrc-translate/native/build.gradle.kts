@@ -27,10 +27,30 @@ fun visualStudioGenerator(): String {
     return "Visual Studio 17 2022"
 }
 
+val thirdpartyManifest = rootProject.file("tools/thirdparty/manifest.json")
+val thirdpartyCache = rootProject.layout.projectDirectory.dir(".cache/thirdparty")
+val thirdpartyVersions = (groovy.json.JsonSlurper().parse(thirdpartyManifest) as Map<*, *>)["libraries"] as Map<*, *>
+fun thirdpartyVersion(lib: String): String = (thirdpartyVersions[lib] as Map<*, *>)["version"] as String
+
+val fetchThirdparty by tasks.registering(Exec::class) {
+    group = "native"
+    description = "按 tools/thirdparty/manifest.json 下载并校验 nlohmann/json"
+    workingDir = rootProject.projectDir
+    inputs.file(thirdpartyManifest)
+    inputs.file(rootProject.file("tools/thirdparty/fetch.ps1"))
+    outputs.dir(thirdpartyCache.dir("nlohmann-json/${thirdpartyVersion("nlohmann-json")}"))
+    commandLine(
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", rootProject.file("tools/thirdparty/fetch.ps1").absolutePath,
+        "-Name", "nlohmann-json",
+    )
+}
+
 val nativeConfigure by tasks.registering(Exec::class) {
     group = "native"
     description = "用 CMake 配置原生工程（Visual Studio / x64）"
     onlyIf { isWindows }
+    dependsOn(fetchThirdparty)
     inputs.file(cmakeSource.file("CMakeLists.txt"))
     outputs.file(cmakeBuild.map { it.file("CMakeCache.txt") })
     commandLine(
@@ -39,6 +59,7 @@ val nativeConfigure by tasks.registering(Exec::class) {
         "-B", cmakeBuild.get().asFile.absolutePath,
         "-G", visualStudioGenerator(),
         "-A", "x64",
+        "-DOVRT_THIRDPARTY_DIR=${thirdpartyCache.asFile.absolutePath}",
     )
 }
 

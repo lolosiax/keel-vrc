@@ -27,7 +27,7 @@
 vrc-panel/                            （总仓 keel-vrc 下的插件组目录，Gradle 路径前缀 :vrc-panel:）
 ├── core/                             纯 KMP 共享模型 DTO、VrcPanelPort、@UiApi 契约（无平台 API、无 Compose）
 ├── ui/                               Compose Multiplatform 控制面板（jvm + wasmJs；浏览器直开用 Mock）
-├── native/                           C++ 引擎：CMake 独立构建，只暴露 vrcp_engine.h 的 C ABI，含 openvr.h
+├── native/                           C++ 引擎：CMake 独立构建，只暴露 vrcp_engine.h 的 C ABI；RmlUi/FreeType/openvr.h 由 tools/thirdparty 清单拉取到 .cache，不入库
 ├── keel-plugin-vrcpanel/             唯一 @KeelPluginMain 入口 + plugin.json + cinterop + 资源打包
 │   └── api/                          :vrc-panel:vrc-panel-api 子工程：@PublicApi 镜像/代理/Key/访问器（生成物，自写 build.gradle.kts）
 ├── AGENTS.md / README.md
@@ -43,7 +43,7 @@ vrc-panel/                            （总仓 keel-vrc 下的插件组目录�
 - **VR 悬浮窗主画面默认镜像上游 `keel-plugin-webview` 的 WebView 帧**：`vrcp_engine.dll` 运行时动态解析同进程 `keel_webview.dll` 的镜像/输入导出，不硬链接、不打包私有 `*_webview.dll` / `WebView2Loader.dll`；**回退主面板、轮盘与插件 surface 仍用 RmlUi + RML/RCSS**（在 `native/` 内）。**控制面板/配置面板用 Compose wasmJs**（由 `keel-plugin-webview` 托管）。
 - **安全红线**：不读写 VRChat 进程内存、不注入游戏进程；不读取/解密 VRCX 的 `cookies` / `savedcredentials`；不抓取第三方凭据；凭据只存 DPAPI 加密结果，日志与仓库不出现 cookie/token/密码。
 - VRCX 仅作为**可选的只读缓存增强**：`%APPDATA%\VRCX\VRCX.sqlite3` 不存在、被锁或表结构变化时必须静默跳过，不得影响主流程。
-- `lolosia-backend` 不是 Keel 工程，只作代码规则与 RmlUi 实现参考，不引入其模块或构建系统；第三方解码库（freetype/png/jpeg/webp/zlib）如需要再按需引入并记录来源。
+- `lolosia-backend` 不是 Keel 工程，只作代码规则与 RmlUi 实现参考，不引入其模块或构建系统；第三方库（freetype/rmlui/openvr 等）按 `tools/thirdparty/manifest.json` 拉取到 `.cache/thirdparty` 并在根 `THIRD-PARTY-NOTICES.md` 记录，不提交源码/二进制。
 
 ## 2. 版本与依赖
 
@@ -54,7 +54,7 @@ vrc-panel/                            （总仓 keel-vrc 下的插件组目录�
 - `:vrc-panel:vrc-panel-api` 的 `build.gradle.kts` 显式让编译任务依赖 `:vrc-panel:keel-plugin-vrcpanel:keelApiGenerate`：多模块下 `keel.plugin.api` 只按 `rootProject` 查找该任务。
 - 新增依赖先改 catalog，不在子模块写死版本；Kotlin 侧不引 Ktor/libcurl 等，外发 HTTP 优先用 `keel-api` 提供的 `ctx.http` / `WebClient`（若能力不足需在记忆文档记录原因）。
   - 现状偏差：VRChat API 与 Pipeline 由插件自带的 WinHTTP 传输（`WinHttpTransport` / `PipelineClient`）直连，原因与已验证结果见 `doc/项目记忆.md`：Host 的 Ktor WinHttp 引擎不能指定程序内代理，且在 IPv6 被黑洞的双栈网络会卡住；Keel WebSocket 的信封格式还会丢掉 VRChat Pipeline 原始帧。后续若 `ctx.http` 支持代理/原始帧再切回。
-- C++ 依赖只走 CMake 链接系统库或随包第三方源码；`openvr.h` 唯一来源 `native/include/openvr/openvr.h`（来自 `ovr-translate` 拷贝）。
+- C++ 依赖只走 CMake 链接系统库或构建期从 `.cache/thirdparty` 拉取的第三方（清单见 `tools/thirdparty/manifest.json`，不入库）：RmlUi 6.3、FreeType 2.15.0、`openvr.h` 2.18.4；不要在仓库里提交上游源码或头文件。
 
 ## 3. 插件与 keel 约定
 

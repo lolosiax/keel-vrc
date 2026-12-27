@@ -57,4 +57,5 @@ JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel`
 
 ## 第三方说明
 
+- 仓库不提交任何第三方源码、单头文件或预编译二进制。构建期依赖（RmlUi 6.3、FreeType 2.15.0、nlohmann/json 3.11.3、OpenVR 2.18.4 头文件、whisper.cpp b5907 Windows 运行时）统一由 `tools/thirdparty/manifest.json` + `tools/thirdparty/fetch.ps1` 按固定 URL + SHA-256 拉取到 `.cache/thirdparty/`（gitignore）后编译/打包；许可证文本在 `tools/thirdparty/licenses/`。
 - VRCFT 作为外部二进制依赖，不拷贝上游源码；构建时由 `tools/thirdparty/fetch-vrcft.ps1` 拉取固定版本 MSIX 并校验 SHA-256，仅抽取 Core 与 `fti_osc.dll` 供 `vrc-vrcft` 的薄宿主加载；目标机缺失 .NET 10 运行时由插件自动下载固定版本。详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

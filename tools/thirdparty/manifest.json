@@ -1,0 +1,77 @@
+{
+  "cacheRoot": ".cache/thirdparty",
+  "notes": "第三方依赖只保存清单、拉取脚本与许可证文本；构建时由 fetch.ps1 按固定版本 URL + SHA-256 下载校验到 .cache/thirdparty/<lib>/<version>（不入库）。",
+  "libraries": {
+    "rmlui": {
+      "version": "6.3",
+      "kind": "tar.gz",
+      "url": "https://github.com/mikke89/RmlUi/archive/refs/tags/6.3.tar.gz",
+      "sha256": "d977298bb6147610e5984d5db85ddf284020d655a8713913f6982074f1dbdede",
+      "size": 3977268,
+      "strip": "RmlUi-6.3",
+      "check": "Backends/RmlUi_Platform_Win32.cpp",
+      "license": "MIT",
+      "licenseFiles": ["tools/thirdparty/licenses/rmlui/LICENSE.txt"],
+      "usedBy": "vrc-panel/native（RmlUi 6.3 + Win32/DX11 后端，随 vrcp_engine.dll 静态链接）"
+    },
+    "freetype": {
+      "version": "2.15.0",
+      "kind": "tar.gz",
+      "url": "https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz",
+      "sha256": "87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8",
+      "size": 2591768,
+      "strip": "freetype-VER-2-15-0",
+      "check": "CMakeLists.txt",
+      "license": "FTL (FreeType License, 可选 GPLv2+)",
+      "licenseFiles": ["tools/thirdparty/licenses/freetype/LICENSE.TXT", "tools/thirdparty/licenses/freetype/FTL.TXT"],
+      "usedBy": "vrc-panel/native（RmlUi 字体引擎，关闭 PNG/BZip2/HarfBuzz/Brotli/HVF）"
+    },
+    "nlohmann-json": {
+      "version": "3.11.3",
+      "kind": "file",
+      "url": "https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp",
+      "sha256": "9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6",
+      "size": 919975,
+      "file": "nlohmann/json.hpp",
+      "license": "MIT",
+      "licenseFiles": ["tools/thirdparty/licenses/nlohmann-json/LICENSE.MIT"],
+      "usedBy": "vrc-translate/native（Web 请求与配置 JSON 编解码）"
+    },
+    "openvr": {
+      "version": "2.18.4",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/ValveSoftware/openvr/v2.18.4/headers/openvr.h",
+      "sha256": "8a60c7fca0541b5819da9b0ecdbaec9cb99a471887b652b62f034b96746b5fa9",
+      "size": 308147,
+      "file": "openvr.h",
+      "license": "BSD-3-Clause",
+      "licenseFiles": ["tools/thirdparty/licenses/openvr/LICENSE"],
+      "usedBy": "vrc-panel/native（OpenVR 2.18.4 头文件，与 SteamVR/ovr-mock 对接）"
+    },
+    "whisper-windows": {
+      "version": "b5907",
+      "kind": "zip",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+      "sha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+      "size": 9168428,
+      "entries": {
+        "Release/whisper-cli.exe": "whisper-cli.exe",
+        "Release/whisper.dll": "whisper.dll",
+        "Release/ggml.dll": "ggml.dll",
+        "Release/ggml-base.dll": "ggml-base.dll",
+        "Release/ggml-cpu-x64.dll": "ggml-cpu-x64.dll",
+        "Release/ggml-cpu-sse42.dll": "ggml-cpu-sse42.dll",
+        "Release/ggml-cpu-sandybridge.dll": "ggml-cpu-sandybridge.dll",
+        "Release/ggml-cpu-haswell.dll": "ggml-cpu-haswell.dll",
+        "Release/ggml-cpu-icelake.dll": "ggml-cpu-icelake.dll",
+        "Release/ggml-cpu-alderlake.dll": "ggml-cpu-alderlake.dll",
+        "Release/ggml-cpu-cascadelake.dll": "ggml-cpu-cascadelake.dll",
+        "Release/ggml-cpu-skylakex.dll": "ggml-cpu-skylakex.dll",
+        "Release/ggml-cpu-cannonlake.dll": "ggml-cpu-cannonlake.dll"
+      },
+      "license": "MIT",
+      "licenseFiles": ["tools/thirdparty/licenses/whisper-windows/LICENSE"],
+      "usedBy": "vrc-translate/keel-plugin-vrc-translate（whisper.cpp 1.9.6 预编译 Windows x64 运行时，复制进插件 resources/whisper）"
+    }
+  }
+}

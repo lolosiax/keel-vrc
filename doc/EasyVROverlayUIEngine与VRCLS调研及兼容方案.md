@@ -188,7 +188,7 @@ vrc-panel/native（C++，仅底层适配，保持小体量）
 - 对照：`keel/doc/thirdparty-licensing.md` §0/§2.1「仓库不 vendor 上游源码：只保存 manifest、`.def`、wrapper、patch 与许可文本；构建时按 URL + sha256 下载校验」；`vrc-panel/native/third_party/README.md` 里写的「随 DLL 静态链接的第三方源码」与本仓规范冲突，应改为引用清单与缓存路径。
 - 当前 `THIRD-PARTY-NOTICES.md` 只登记了 VRCFT 与 .NET，遗漏了 RmlUi（MIT）、FreeType（FTL/GPLv2）、nlohmann/json（MIT）、OpenVR（BSD-3-Clause，需核对 SPDX）、whisper.cpp（MIT）；最终 `.keel`/单 exe 分包也应带对应 `licenses/` 与声明。
 
-#### 整改步骤（建议作为独立第一步，不等 `vrc-ui`）
+#### 整改步骤（2026-12-27 已执行，见 doc/项目记忆.md）
 
 1. **建清单与拉取脚本**：按 `tools/thirdparty/vrcft.json` + `fetch-vrcft.ps1` 的模式，在 `tools/thirdparty/` 增加：
    - `rmlui.json`（6.3 源码包 URL + SHA-256 + 校验/解压规则）、`freetype.json`（VER-2-15-0）、`nlohmann-json.json`（单头 URL + SHA-256）、`openvr.json`（固定 tag 头文件 URL + SHA-256，或完整 headers 包）、`whisper-windows.json`（固定 release zip URL + SHA-256）；
