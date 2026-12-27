@@ -5,14 +5,14 @@ import kotlinx.serialization.Serializable
 /**
  * 大模型接入配置（OpenAI 兼容协议）。
  *
- * 默认值取自 AUTODL 上的 DeepSeek 部署配置；`reasoning_effort=none` 由原生层固定发送，
- * 避免推理模型把 token 花在思考过程上、拖慢实时翻译。
+ * `apiKey` 不提供默认值，必须由用户在控制面板/插件配置中填写；`reasoning_effort=none`
+ * 由原生层固定发送，避免推理模型把 token 花在思考过程上、拖慢实时翻译。
  */
 @Serializable
 data class LlmConfig(
     val baseUrl: String = "https://www.autodl.art/api/v1",
     val completionsPath: String = "/chat/completions",
-    val apiKey: String = "***REMOVED***",
+    val apiKey: String = "",
     val model: String = "DeepSeek-V4.1-Flash-1017",
     val timeoutSeconds: Int = 60,
     val temperature: Double = 0.2,
