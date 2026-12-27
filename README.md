@@ -14,7 +14,7 @@
 
 ## 环境要求
 
-JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel` 与 `vrc-translate` 的原生模块另需 Visual Studio（C++ 桌面负载）+ CMake；`vrc-vrcft` 为纯 Kotlin 插件 + 薄 C# 宿主，构建时需 .NET SDK 10 并下载 VRCFaceTracking 5.1.1.0 MSIX 抽取 Core，运行期缺 .NET 10 时自动下载 10.0.16 运行时，目标机无需另装 VRCFT。Keel `0.3.0-SNAPSHOT` 需已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行 `publishAllToMavenLocal`）。
+JDK 21、WebView2 Runtime、Node/pnpm（wasm 构建自动使用）；`vrc-panel` 与 `vrc-translate` 的原生模块另需 Visual Studio（C++ 桌面负载）+ CMake；`vrc-vrcft` 为纯 Kotlin 插件 + 薄 C# 宿主，构建时需 .NET SDK 10 并下载 VRCFaceTracking 5.1.1.0 MSIX 抽取 Core，运行期缺 .NET 10 时自动下载 10.0.16 运行时，目标机无需另装 VRCFT。Keel `0.3.0-SNAPSHOT` 需已发布到本机 mavenLocal（`E:\Dev\Kotlin\keel` 执行 `publishAllToMavenLocal`）；上游 `keel-xr` 工件（`moe.lolosia.keel.xr:keel-xr-api` / `keel-xr-ui`、`moe.lolosia.keel:keel-plugin-xr-ui-api`、宿主插件 `moe.lolosia.keel.plugins:keel-plugin-xr-ui`，以及迁入的 `keel-ui` / `keel-ui-ksp` / `keel-plugin-webview`，`0.3.0-SNAPSHOT`）同样需由 `E:\Dev\Kotlin\keel-xr` 发布到本机 mavenLocal；`keel-plugin-webview` 已标记 legacy，仅保留为现有 Compose wasmJs 配置页过渡宿主。
 
 ## 构建与运行
 

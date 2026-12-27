@@ -18,6 +18,8 @@ keel {
         // 联调：同进程加载通用 WebView 壳与 console，并带上同仓的 vrc-panel 插件包
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+        // 桌面主面板宿主（keel-xr-ui 桌面运行时，替代 webview 壳；开发期从 mavenLocal 加载）
+        runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-desktop:${libs.versions.keel.get()}@keel")
         runPluginFile(
             rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")
                 .absolutePath,
@@ -28,6 +30,10 @@ keel {
             keelXrDir.resolve("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
                 .absolutePath,
         )
+        // 联调系统轮盘：-Pkeel.run.xrUi=true 时从 mavenLocal 加载 keel-xr-ui 宿主插件
+        if (providers.gradleProperty("keel.run.xrUi").orNull == "true") {
+            runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-ui:${libs.versions.keel.get()}@keel")
+        }
     }
 }
 
@@ -44,6 +50,11 @@ kotlin {
         commonMain.dependencies {
             api(libs.keel.api)
             api(libs.keel.ui)
+            // 系统轮盘声明/事件与宿主插件 PublicApi 来自上游 keel-xr
+            implementation(libs.keel.xr.api)
+            implementation(libs.keel.xr.ui)
+            implementation(libs.keel.plugin.xr.ui.api)
+            implementation(libs.keel.plugin.xr.desktop.api)
             implementation(project(":vrc-vrcft:core"))
             // vrc-panel 通过 @PublicApi 暴露的契约镜像（VrcPanelPlugin / 访问器 / DTO），同仓直接依赖工程
             api(project(":vrc-panel:vrc-panel-api"))

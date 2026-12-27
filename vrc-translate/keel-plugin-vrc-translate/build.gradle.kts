@@ -42,6 +42,8 @@ keel {
         // keelRun 也带上 console 与通用 WebView 壳插件，便于开发时查看
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+        // 桌面主面板宿主（keel-xr-ui 桌面运行时，替代 webview 壳；开发期从 mavenLocal 加载）
+        runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-desktop:${libs.versions.keel.get()}@keel")
         // 强依赖同仓 vrc-panel；开发时同时加载 ovr-mock-plugin（仅 runPlugin，不进单 exe）
         runPluginFile(
             rootProject.file("vrc-panel/keel-plugin-vrcpanel/build/keel/keel-plugin-vrcpanel-0.1.0.keel")
@@ -52,6 +54,10 @@ keel {
             keelXrDir.resolve("ovr-mock-plugin/keel-plugin-ovr-mock/build/keel/keel-plugin-ovr-mock-0.1.0.keel")
                 .absolutePath,
         )
+        // 联调新声明式 UI / 系统轮盘：-Pkeel.run.xrUi=true 时从 mavenLocal 加载 keel-xr-ui 宿主插件
+        if (providers.gradleProperty("keel.run.xrUi").orNull == "true") {
+            runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-ui:${libs.versions.keel.get()}@keel")
+        }
     }
 }
 
@@ -77,6 +83,12 @@ kotlin {
         commonMain.dependencies {
             api(libs.keel.api)
             api(libs.keel.ui)
+            // 悬浮窗描述/事件与 vrc-panel-api 共用上游 keel-xr 契约类型
+            implementation(libs.keel.xr.api)
+            // 翻译字幕窗口使用 keel-xr-ui 声明式 UI 核心与宿主插件契约
+            implementation(libs.keel.xr.ui)
+            implementation(libs.keel.plugin.xr.ui.api)
+            implementation(libs.keel.plugin.xr.desktop.api)
             implementation(project(":vrc-translate:core"))
             // vrc-panel 通过 @PublicApi 暴露的契约镜像（VrcPanelPlugin / 访问器），vrc-panel 缺席时降级
             api(project(":vrc-panel:vrc-panel-api"))

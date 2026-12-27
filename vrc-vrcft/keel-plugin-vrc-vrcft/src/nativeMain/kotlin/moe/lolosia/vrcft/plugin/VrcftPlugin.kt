@@ -12,12 +12,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.Plugin
@@ -28,6 +30,35 @@ import moe.lolosia.keel.api.config.write
 import moe.lolosia.keel.api.messaging.Message
 import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.ui.UiPage
+import moe.lolosia.keelxr.api.DesktopHostProtocol
+import moe.lolosia.keelxr.api.DesktopInputEvent
+import moe.lolosia.keelxr.api.DesktopInputType
+import moe.lolosia.keelxr.api.DesktopPageDeclaration
+import moe.lolosia.keelxr.api.DesktopPageEvent
+import moe.lolosia.keelxr.api.DesktopPageEventType
+import moe.lolosia.keelxr.api.WheelDeclaration
+import moe.lolosia.keelxr.api.WheelEvent
+import moe.lolosia.keelxr.api.WheelSlot
+import moe.lolosia.keelxr.api.WindowAspect
+import moe.lolosia.keelxr.api.WindowBackground
+import moe.lolosia.keelxr.api.WindowCapabilities
+import moe.lolosia.keelxr.api.WindowDeclaration
+import moe.lolosia.keelxr.api.WindowEvent
+import moe.lolosia.keelxr.api.WindowEventType
+import moe.lolosia.keelxr.api.WindowFramePayload
+import moe.lolosia.keelxr.api.WindowInputEvent
+import moe.lolosia.keelxr.api.WindowInputType
+import moe.lolosia.keelxr.api.WindowSize
+import moe.lolosia.keelxr.api.XrHostProtocol
+import moe.lolosia.keelxr.ui.window.WindowChromeMetrics
+import moe.lolosia.keelxr.plugin.KeelXrDesktopPlugin
+import moe.lolosia.keelxr.plugin.KeelXrUiPlugin
+import moe.lolosia.keelxr.plugin.keelXrDesktopPluginOrNull
+import moe.lolosia.keelxr.plugin.keelXrUiPluginOrNull
+import moe.lolosia.keelxr.ui.graphics.DisplayListCodec
+import moe.lolosia.keelxr.ui.runtime.UiRuntime
+import moe.lolosia.keelxr.ui.theme.VrcColorSchemePresets
+import moe.lolosia.keelxr.ui.theme.VrcTheme
 import moe.lolosia.vrcft.api.VrcftUiApi
 import moe.lolosia.vrcft.api.VrcftUiDispatcher
 import moe.lolosia.vrcft.model.VrcftHostStatus
@@ -74,6 +105,11 @@ class VrcftPlugin : Plugin {
     private var wheelLabel = ""
     @Volatile
     private var wheelErrorNoted = false
+    @Volatile
+    private var xrUiHost: KeelXrUiPlugin? = null
+    @Volatile
+    private var xrWheelErrorNoted = false
+    private var xrWheelSign = ""
     @Volatile
     private var panelAvailable = false
     @Volatile
@@ -139,6 +175,36 @@ class VrcftPlugin : Plugin {
     private var pollJob: Job? = null
     private var flushJob: Job? = null
     private var provisionJob: Job? = null
+
+    private sealed interface UiEvent {
+        class DesktopInput(val event: DesktopInputEvent) : UiEvent
+        class DesktopPage(val event: DesktopPageEvent) : UiEvent
+        class Window(val event: WindowEvent) : UiEvent
+        class WindowInput(val event: WindowInputEvent) : UiEvent
+        class Action(val action: String, val arg: String) : UiEvent
+    }
+
+    private val uiEvents = Channel<UiEvent>(Channel.UNLIMITED)
+    private var xrUiJob: Job? = null
+    private var desktopHost: KeelXrDesktopPlugin? = null
+    private var desktopRuntime: UiRuntime? = null
+    private var desktopScreen: VrcftDesktopScreen? = null
+    private var desktopRegistered = false
+    private var desktopFrameRevision = 0
+    private var desktopSubmittedRevision = -1
+    private var desktopLookupTicks = 0
+    private var desktopLookupAttempts = 0
+    private var desktopErrorNoted = false
+    private var lastSyncedEnabled: Boolean? = null
+    private var vrRuntime: UiRuntime? = null
+    private var vrScreen: VrcftDesktopScreen? = null
+    private var vrWindowReady = false
+    private var vrWindowClosed = false
+    private var vrWindowInitialized = false
+    private var vrOpenRequested = false
+    private var vrFrameRevision = 0
+    private var vrSubmittedRevision = -1
+    private var vrErrorNoted = false
 
     private val service = object : VrcftUiApi {
 
@@ -271,6 +337,10 @@ class VrcftPlugin : Plugin {
         // PublicApi 目录查找只能在 Worker 线程做；onEnable 已在 Worker 线程，先取一次代理，
         // 后续 suspend 方法自身走异步桥，可以在 IO 协程里轮询。
         panel = runCatching { ctx.vrcPanelPluginOrNull }.getOrNull()
+        xrUiHost = runCatching { ctx.keelXrUiPluginOrNull }.getOrNull()
+        if (xrUiHost != null) {
+            Log.info("已接入 keel-xr-ui 宿主：面捕轮盘项改由系统轮盘渲染")
+        }
         disabled = false
         provisioning = false
         provisioningMessage = ""
@@ -297,6 +367,7 @@ class VrcftPlugin : Plugin {
                 delay(2000)
             }
         }
+        startDesktopUi(ctx)
         Log.info("VRC VRCFT 已启用（enabled=${settings.enabled}）")
         appendLog("VRC VRCFT 已启用（enabled=${settings.enabled}）")
     }
@@ -305,6 +376,8 @@ class VrcftPlugin : Plugin {
         disabled = true
         pollJob?.cancel()
         pollJob = null
+        xrUiJob?.cancel()
+        xrUiJob = null
         flushJob?.cancel()
         flushJob = null
         cancelProvisioning()
@@ -316,8 +389,38 @@ class VrcftPlugin : Plugin {
         receiver = null
         val currentPanel = panel
         panel = null
+        val currentXrUiHost = xrUiHost
+        xrUiHost = null
+        val currentDesktopHost = desktopHost
+        desktopHost = null
+        desktopRuntime = null
+        desktopScreen = null
+        desktopRegistered = false
+        vrRuntime = null
+        vrScreen = null
+        vrWindowReady = false
+        vrWindowClosed = false
+        vrWindowInitialized = false
+        vrOpenRequested = false
+        lastSyncedEnabled = null
         wheelLabel = ""
         wheelErrorNoted = false
+        xrWheelSign = ""
+        xrWheelErrorNoted = false
+        if (currentXrUiHost != null) {
+            CoroutineScope(Dispatchers.Default).launch {
+                runCatching { currentXrUiHost.removeWheelDeclaration(PLUGIN_ID) }
+                    .onFailure { Log.warn("移除面捕轮盘声明失败：${it.message}") }
+                runCatching { currentXrUiHost.unregisterWindow(VR_WINDOW_KEY) }
+                    .onFailure { Log.warn("注销 VRCFT VR 窗口失败：${it.message}") }
+            }
+        }
+        if (currentDesktopHost != null) {
+            CoroutineScope(Dispatchers.Default).launch {
+                runCatching { currentDesktopHost.unregisterDesktopPage(DESKTOP_PAGE_KEY) }
+                    .onFailure { Log.warn("注销 VRCFT 桌面页面失败：${it.message}") }
+            }
+        }
         if (currentPanel != null) {
             CoroutineScope(Dispatchers.Default).launch {
                 runCatching { currentPanel.unregisterWheelEntry(WHEEL_KEY) }
@@ -331,6 +434,47 @@ class VrcftPlugin : Plugin {
 
     /** 轮盘「扩展」扇区被选中：切换面捕启停并同步标签。 */
     override fun onMessage(message: Message): ByteArray? {
+        if (message.channel == DesktopHostProtocol.CHANNEL_DESKTOP_INPUT) {
+            val event = DesktopHostProtocol.decodeDesktopInputEvent(message.payload) ?: return ByteArray(0)
+            if (event.pageKey == DESKTOP_PAGE_KEY) uiEvents.trySend(UiEvent.DesktopInput(event))
+            return ByteArray(0)
+        }
+        if (message.channel == DesktopHostProtocol.CHANNEL_DESKTOP_PAGE_EVENT) {
+            val event = DesktopHostProtocol.decodeDesktopPageEvent(message.payload) ?: return ByteArray(0)
+            if (event.pageKey == DESKTOP_PAGE_KEY) uiEvents.trySend(UiEvent.DesktopPage(event))
+            return ByteArray(0)
+        }
+        if (message.channel == XrHostProtocol.CHANNEL_WINDOW_EVENT) {
+            val event = XrHostProtocol.decodeWindowEvent(message.payload) ?: return ByteArray(0)
+            if (event.key == VR_WINDOW_KEY) uiEvents.trySend(UiEvent.Window(event))
+            return ByteArray(0)
+        }
+        if (message.channel == XrHostProtocol.CHANNEL_WINDOW_INPUT) {
+            val event = XrHostProtocol.decodeWindowInputEvent(message.payload) ?: return ByteArray(0)
+            if (event.key == VR_WINDOW_KEY) uiEvents.trySend(UiEvent.WindowInput(event))
+            return ByteArray(0)
+        }
+        if (message.channel == XrHostProtocol.CHANNEL_WHEEL_EVENT) {
+            val event = XrHostProtocol.decodeWheelEvent(message.payload)
+            if (event is WheelEvent.SlotSelected && event.pluginId == PLUGIN_ID) {
+                Log.info("系统轮盘选择：${event.slotId}（${event.action}）")
+                val ctx = context
+                if (ctx != null) {
+                    if (event.action == ACTION_OPEN_WINDOW) {
+                        ctx.scope.launch(ctx.dispatchers.io) {
+                            vrOpenRequested = true
+                            vrWindowClosed = false
+                            Log.info("已请求打开 VRCFT VR 窗口：$VR_WINDOW_KEY")
+                        }
+                    } else {
+                        ctx.scope.launch(ctx.dispatchers.io) { toggleEnabledFromWheel() }
+                    }
+                } else {
+                    Log.warn("轮盘切换面捕失败：插件尚未就绪")
+                }
+            }
+            return ByteArray(0)
+        }
         if (message.channel != WHEEL_EVENT_CHANNEL) return null
         val event = runCatching {
             JSON.decodeFromString(VrcPanelWheelEvent.serializer(), message.payload.decodeToString())
@@ -349,6 +493,12 @@ class VrcftPlugin : Plugin {
     private suspend fun toggleEnabledFromWheel() {
         val next = settings.copy(enabled = !settings.enabled)
         applySettings(next)
+        if (vrWindowClosed) {
+            vrOpenRequested = true
+            vrWindowClosed = false
+        }
+        desktopScreen?.markSettingsSaved()
+        vrScreen?.markSettingsSaved()
         refreshPanelState()
         updateWheelEntry()
         val state = if (next.enabled) "开启" else "关闭"
@@ -360,8 +510,12 @@ class VrcftPlugin : Plugin {
 
     /** 注册/更新轮盘扩展项标签（面捕：开/关）；标签未变化时不重复调用。 */
     private suspend fun updateWheelEntry() {
-        val current = panel ?: return
         val label = if (settings.enabled) "面捕：开" else "面捕：关"
+        if (xrUiHost != null) {
+            syncXrWheelDeclaration(label)
+            return
+        }
+        val current = panel ?: return
         if (label == wheelLabel) return
         val error = runCatching {
             current.registerWheelEntry(
@@ -384,6 +538,52 @@ class VrcftPlugin : Plugin {
         } else if (!wheelErrorNoted) {
             wheelErrorNoted = true
             Log.warn("注册面捕轮盘项失败：$error")
+        }
+    }
+
+    /** 把面捕轮盘槽位同步到 keel-xr 系统轮盘；标题未变化时不重复提交。 */
+    private suspend fun syncXrWheelDeclaration(label: String) {
+        val host = xrUiHost ?: return
+        if (label == xrWheelSign) return
+        val declaration = WheelDeclaration(
+            pluginId = PLUGIN_ID,
+            slots = listOf(
+                WheelSlot(
+                    id = "vrc-vrcft.open",
+                    title = "面捕设置",
+                    iconId = "default",
+                    order = 50,
+                    action = WHEEL_ACTION,
+                    payload = label,
+                    children = listOf(
+                        WheelSlot(
+                            id = "vrc-vrcft.toggle",
+                            title = label,
+                            iconId = "default",
+                            order = 0,
+                            action = WHEEL_ACTION,
+                            payload = label,
+                        ),
+                        WheelSlot(
+                            id = "vrc-vrcft.window",
+                            title = "设置",
+                            iconId = "default",
+                            order = 1,
+                            action = ACTION_OPEN_WINDOW,
+                            payload = label,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val error = runCatching { host.updateWheelDeclaration(declaration) }
+            .getOrElse { it.message ?: "更新轮盘声明失败" }
+        if (error.isBlank()) {
+            xrWheelSign = label
+            xrWheelErrorNoted = false
+        } else if (!xrWheelErrorNoted) {
+            xrWheelErrorNoted = true
+            Log.warn("更新面捕轮盘声明到 keel-xr-ui 失败：$error")
         }
     }
 
@@ -925,8 +1125,383 @@ class VrcftPlugin : Plugin {
         }
     }
 
+    // ---- keel-xr-ui 桌面主页面 ----
+
+    private fun startDesktopUi(ctx: PluginContext) {
+        val screen = VrcftDesktopScreen(
+            onAction = { action, arg -> uiEvents.trySend(UiEvent.Action(action, arg)) },
+            onInvalidate = { desktopRuntime?.invalidate() },
+        )
+        val runtime = UiRuntime(vrcftXrTheme(), screen)
+        runtime.resize(DESKTOP_DEFAULT_WIDTH, DESKTOP_DEFAULT_HEIGHT)
+        desktopRuntime = runtime
+        desktopScreen = screen
+        desktopRegistered = false
+        desktopFrameRevision = 0
+        desktopSubmittedRevision = -1
+        desktopLookupTicks = 0
+        desktopLookupAttempts = 0
+        desktopErrorNoted = false
+        lastSyncedEnabled = null
+        val vr = VrcftDesktopScreen(
+            onAction = { action, arg ->
+                val routed = if (action.startsWith("vr.")) action else "vr.$action"
+                uiEvents.trySend(UiEvent.Action(routed, arg))
+            },
+            onInvalidate = { vrRuntime?.invalidate() },
+        )
+        val vrUi = UiRuntime(vrcftXrTheme(), vr)
+        vrUi.resize(VR_WINDOW_CONTENT_WIDTH, VR_WINDOW_CONTENT_HEIGHT)
+        vrRuntime = vrUi
+        vrScreen = vr
+        vrWindowReady = false
+        vrWindowClosed = false
+        vrWindowInitialized = false
+        vrOpenRequested = false
+        vrFrameRevision = 0
+        vrSubmittedRevision = -1
+        vrErrorNoted = false
+        xrUiJob = ctx.scope.launch(ctx.dispatchers.io) {
+            while (isActive) {
+                runCatching { desktopLoopTick(ctx) }.onFailure { Log.warn("VRCFT 桌面界面同步失败：${it.message}") }
+                withTimeoutOrNull(DESKTOP_LOOP_INTERVAL_MS) { uiEvents.receive() }?.let { event ->
+                    runCatching { handleUiEvent(ctx, event) }
+                        .onFailure { Log.warn("处理 VRCFT 桌面界面事件失败：${it.message}") }
+                }
+            }
+        }
+    }
+
+    private suspend fun desktopLoopTick(ctx: PluginContext) {
+        val runtime = desktopRuntime ?: return
+        val screen = desktopScreen ?: return
+        val snapshot = runCatching { service.state() }.getOrNull()
+        if (snapshot != null) {
+            if (screen.updateSnapshot(snapshot)) runtime.invalidate()
+            vrScreen?.let { if (it.updateSnapshot(snapshot)) vrRuntime?.invalidate() }
+        }
+        val enabledNow = settings.enabled
+        if (lastSyncedEnabled != enabledNow) {
+            lastSyncedEnabled = enabledNow
+            if (screen.syncSettings(enabledNow)) runtime.invalidate()
+            vrScreen?.let { if (it.syncSettings(enabledNow)) vrRuntime?.invalidate() }
+        } else {
+            screen.syncSettings(enabledNow)
+            vrScreen?.syncSettings(enabledNow)
+        }
+        if (desktopHost == null && desktopLookupAttempts < MAX_DESKTOP_LOOKUPS) {
+            if (desktopLookupTicks <= 0) {
+                desktopLookupTicks = DESKTOP_LOOKUP_INTERVAL_TICKS
+                desktopLookupAttempts += 1
+                val found = runCatching { ctx.onWorker { ctx.keelXrDesktopPluginOrNull } }.getOrNull()
+                if (found != null) {
+                    desktopHost = found
+                    Log.info("已接入 keel-xr-desktop 桌面主面板宿主")
+                }
+            } else {
+                desktopLookupTicks -= 1
+            }
+        }
+        syncVrWindow(ctx)
+        val host = desktopHost ?: return
+        if (!desktopRegistered) {
+            val error = runCatching {
+                host.registerDesktopPage(
+                    DesktopPageDeclaration(
+                        key = DESKTOP_PAGE_KEY,
+                        title = "VRCFaceTracking",
+                        iconId = "star",
+                        order = 30,
+                        ownerPluginId = PLUGIN_ID,
+                    ),
+                )
+            }.getOrElse { it.message ?: "注册桌面页面失败" }
+            if (error.isNotBlank()) {
+                if (!desktopErrorNoted) {
+                    desktopErrorNoted = true
+                    Log.warn("注册 VRCFT 桌面页面失败：$error")
+                }
+                return
+            }
+            desktopRegistered = true
+            desktopErrorNoted = false
+            runtime.invalidate()
+            Log.info("VRCFT 桌面页面已注册：$DESKTOP_PAGE_KEY")
+        }
+        submitDesktopFrameIfChanged(ctx, runtime)
+    }
+
+    private fun submitDesktopFrameIfChanged(ctx: PluginContext, runtime: UiRuntime) {
+        val list = runtime.displayList()
+        if (runtime.revision == desktopSubmittedRevision) return
+        desktopFrameRevision += 1
+        val frame = DesktopHostProtocol.encodeDesktopFrame(
+            WindowFramePayload(
+                key = DESKTOP_PAGE_KEY,
+                revision = desktopFrameRevision,
+                displayList = DisplayListCodec.encode(list),
+            ),
+        )
+        val posted = runCatching {
+            ctx.server.messenger.post(
+                Message(
+                    target = DesktopHostProtocol.HOST_PLUGIN_ID,
+                    channel = DesktopHostProtocol.CHANNEL_DESKTOP_FRAME,
+                    payload = frame,
+                ),
+            )
+            true
+        }.getOrElse {
+            Log.warn("提交 VRCFT 桌面页面帧失败：${it.message}")
+            false
+        }
+        if (posted) desktopSubmittedRevision = runtime.revision
+    }
+
+    private suspend fun syncVrWindow(ctx: PluginContext) {
+        val host = xrUiHost ?: return
+        val runtime = vrRuntime ?: return
+        if (!vrWindowInitialized) {
+            // 启动时不自动弹出 VR 悬浮窗，由轮盘入口打开；几何由宿主按 key 持久化恢复
+            vrWindowInitialized = true
+            vrWindowClosed = true
+            Log.info("VRCFT VR 窗口默认关闭，等待轮盘打开：$VR_WINDOW_KEY")
+        }
+        if (!vrWindowReady) {
+            if (vrWindowClosed && !vrOpenRequested) return
+            val declaration = WindowDeclaration(
+                key = VR_WINDOW_KEY,
+                title = "VRCFaceTracking",
+                background = WindowBackground.OPAQUE,
+                aspect = WindowAspect.FREE,
+                logicalSizePx = WindowSize(
+                    VR_WINDOW_CONTENT_WIDTH,
+                    VR_WINDOW_CONTENT_HEIGHT + WindowChromeMetrics.titleHeight,
+                ),
+                widthMetersAtDpi1 = 1.4375f,
+                capabilities = WindowCapabilities(
+                    resizable = true,
+                    dpiAdjustable = true,
+                    movable = true,
+                    closable = true,
+                    gizmoEnabled = true,
+                ),
+                ownerPluginId = PLUGIN_ID,
+            )
+            val error = runCatching { host.registerWindow(declaration) }
+                .getOrElse { it.message ?: "注册 VRCFT VR 窗口失败" }
+            if (error.isNotBlank()) {
+                if (!vrErrorNoted) {
+                    vrErrorNoted = true
+                    Log.warn("注册 VRCFT VR 窗口失败：$error")
+                }
+                return
+            }
+            vrWindowReady = true
+            vrWindowClosed = false
+            vrOpenRequested = false
+            vrSubmittedRevision = -1
+            vrErrorNoted = false
+            Log.info("VRCFT VR 窗口已注册：$VR_WINDOW_KEY")
+        }
+        submitVrFrameIfChanged(ctx, runtime)
+    }
+
+    private fun submitVrFrameIfChanged(ctx: PluginContext, runtime: UiRuntime) {
+        val list = runtime.displayList()
+        if (runtime.revision == vrSubmittedRevision) return
+        vrFrameRevision += 1
+        val frame = XrHostProtocol.encodeWindowFrame(
+            WindowFramePayload(
+                key = VR_WINDOW_KEY,
+                revision = vrFrameRevision,
+                displayList = DisplayListCodec.encode(list),
+            ),
+        )
+        val posted = runCatching {
+            ctx.server.messenger.post(
+                Message(
+                    target = XrHostProtocol.HOST_PLUGIN_ID,
+                    channel = XrHostProtocol.CHANNEL_WINDOW_FRAME,
+                    payload = frame,
+                ),
+            )
+            true
+        }.getOrElse {
+            Log.warn("提交 VRCFT VR 窗口帧失败：${it.message}")
+            false
+        }
+        if (posted) vrSubmittedRevision = runtime.revision
+    }
+
+    private suspend fun handleUiEvent(ctx: PluginContext, event: UiEvent) {
+        when (event) {
+            is UiEvent.DesktopInput -> handleDesktopInput(ctx, event.event)
+            is UiEvent.DesktopPage -> handleDesktopPageEvent(event.event)
+            is UiEvent.Window -> handleWindowEvent(event.event)
+            is UiEvent.WindowInput -> handleWindowInput(event.event)
+            is UiEvent.Action -> handleUiAction(ctx, event.action, event.arg)
+        }
+    }
+
+    private fun handleWindowInput(event: WindowInputEvent) {
+        val runtime = vrRuntime ?: return
+        val surfaceW = runtime.viewportWidth + WindowChromeMetrics.dpiColumnWidth
+        val surfaceH = runtime.viewportHeight + WindowChromeMetrics.titleHeight + WindowChromeMetrics.stripHeight
+        val x = event.x * surfaceW
+        val y = event.y * surfaceH - WindowChromeMetrics.titleHeight
+        when (event.type) {
+            WindowInputType.POINTER_MOVE -> runtime.onPointerMove(x, y)
+            WindowInputType.POINTER_DOWN -> runtime.onPointerDown(x, y, event.button)
+            WindowInputType.POINTER_UP -> runtime.onPointerUp(x, y, event.button)
+            WindowInputType.WHEEL -> runtime.onWheel(x, y, event.wheelDelta)
+            WindowInputType.KEY_CHAR -> runtime.onKeyChar(event.codepoint)
+            WindowInputType.KEY_BACKSPACE -> runtime.onKeyBackspace()
+            WindowInputType.KEY_ENTER -> runtime.onKeyEnter()
+            WindowInputType.KEY_CLOSE -> runtime.onKeyClose()
+        }
+    }
+
+    private fun handleWindowEvent(event: WindowEvent) {
+        if (event.type == WindowEventType.CLOSED) {
+            vrWindowReady = false
+            vrWindowClosed = true
+            vrOpenRequested = false
+            Log.info("VRCFT VR 窗口已由用户关闭（位置与大小已持久化）")
+        } else {
+            val runtime = vrRuntime
+            val width = event.state.logicalSize.widthDp
+            val height = event.state.logicalSize.heightDp - WindowChromeMetrics.titleHeight
+            if (runtime != null && width > 1f && height > 1f &&
+                (runtime.viewportWidth != width || runtime.viewportHeight != height)
+            ) {
+                runtime.resize(width, height)
+                runtime.invalidate()
+            }
+            Log.info("VRCFT VR 窗口状态：${event.type} visible=${event.state.visible}")
+        }
+    }
+
+    private fun handleDesktopPageEvent(event: DesktopPageEvent) {
+        val runtime = desktopRuntime ?: return
+        when (event.type) {
+            DesktopPageEventType.SELECTED -> {
+                if (event.widthDp > 0f && event.heightDp > 0f) runtime.resize(event.widthDp, event.heightDp)
+                runtime.invalidate()
+                Log.info("VRCFT 桌面页面已选中（${event.widthDp.toInt()}x${event.heightDp.toInt()}dp）")
+            }
+            DesktopPageEventType.HIDDEN -> Unit
+            DesktopPageEventType.CLOSED -> Log.info("桌面主面板已关闭（保留页面状态）")
+        }
+    }
+
+    private suspend fun handleDesktopInput(ctx: PluginContext, event: DesktopInputEvent) {
+        val runtime = desktopRuntime ?: return
+        val width = if (event.widthDp > 0f) event.widthDp else runtime.viewportWidth
+        val height = if (event.heightDp > 0f) event.heightDp else runtime.viewportHeight
+        if (event.type != DesktopInputType.RESIZE &&
+            (width != runtime.viewportWidth || height != runtime.viewportHeight)
+        ) {
+            runtime.resize(width, height)
+        }
+        when (event.type) {
+            DesktopInputType.RESIZE -> runtime.resize(width, height)
+            DesktopInputType.POINTER_MOVE -> runtime.onPointerMove(event.x * width, event.y * height)
+            DesktopInputType.POINTER_DOWN -> runtime.onPointerDown(event.x * width, event.y * height, event.button)
+            DesktopInputType.POINTER_UP -> runtime.onPointerUp(event.x * width, event.y * height, event.button)
+            DesktopInputType.WHEEL -> runtime.onWheel(event.x * width, event.y * height, event.wheelDelta)
+            DesktopInputType.KEY_CHAR -> runtime.onKeyChar(event.codepoint)
+            DesktopInputType.KEY_BACKSPACE -> runtime.onKeyBackspace()
+            DesktopInputType.KEY_ENTER -> runtime.onKeyEnter()
+            DesktopInputType.KEY_ESCAPE -> runtime.onKeyEscape()
+            DesktopInputType.FILE_DROP -> handleFileDrop(ctx, event.files)
+            DesktopInputType.FOCUS, DesktopInputType.BLUR -> Unit
+        }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun handleFileDrop(ctx: PluginContext, files: List<String>) {
+        val screen = desktopScreen ?: return
+        val zip = files.firstOrNull { it.endsWith(".zip", ignoreCase = true) } ?: return
+        val name = zip.substringAfterLast('\\').substringAfterLast('/')
+        val bytes = VrcftTextFile.readBytes(zip, MAX_UPLOAD_ZIP_BYTES)
+        if (bytes == null) {
+            screen.setMessage("读取安装包失败或文件过大：$name")
+            desktopRuntime?.invalidate()
+            return
+        }
+        val base64 = Base64.Default.encode(bytes)
+        val error = runCatching { service.moduleAction("$UPLOAD_ZIP_PREFIX$name|$base64") }
+            .getOrElse { it.message ?: "安装本地模块失败" }
+        screen.setMessage(error.ifBlank { "已提交模块安装：$name" })
+        desktopRuntime?.invalidate()
+    }
+
+    private suspend fun handleUiAction(ctx: PluginContext, rawAction: String, arg: String) {
+        val fromVr = rawAction.startsWith("vr.")
+        val action = rawAction.removePrefix("vr.")
+        val runtime = if (fromVr) vrRuntime else desktopRuntime
+        val screen = (if (fromVr) vrScreen else desktopScreen) ?: return
+        when (action) {
+            "module-action" -> {
+                val error = runCatching { service.moduleAction(arg) }
+                    .getOrElse { it.message ?: "模块库操作失败" }
+                screen.setMessage(error.ifBlank { null })
+                runtime?.invalidate()
+            }
+            "copy-logs" -> {
+                val host = desktopHost
+                val logs = screen.snapshot.logs.joinToString("\n")
+                if (host == null) {
+                    screen.setCopyStatus("桌面宿主不可用")
+                } else {
+                    val error = runCatching { host.desktopClipboardSet(logs) }
+                        .getOrElse { it.message ?: "写入剪贴板失败" }
+                    screen.setCopyStatus(if (error.isBlank()) "已复制到剪贴板" else error)
+                }
+                runtime?.invalidate()
+            }
+            "open-url" -> {
+                val host = desktopHost
+                if (host != null) {
+                    val error = runCatching { host.desktopOpenUrl(arg) }
+                        .getOrElse { it.message ?: "打开链接失败" }
+                    if (error.isNotBlank()) screen.setMessage(error)
+                }
+                runtime?.invalidate()
+            }
+            "open-console" -> {
+                val error = runCatching { service.openConsole() }
+                    .getOrElse { it.message ?: "打开终端失败" }
+                screen.setMessage(error.ifBlank { null })
+                runtime?.invalidate()
+            }
+            "save-settings" -> {
+                if (screen.busy) return
+                screen.busy = true
+                runtime?.invalidate()
+                val error = runCatching { service.saveSettings(VrcftSettings(enabled = screen.enabled)) }
+                    .exceptionOrNull()?.message ?: ""
+                screen.busy = false
+                if (error.isNotBlank()) {
+                    screen.setMessage(error)
+                    // 保存失败时把开关回滚到当前生效值
+                    if (screen.syncSettings(settings.enabled, force = true)) runtime?.invalidate()
+                } else {
+                    screen.markSettingsSaved()
+                    screen.setMessage("设置已保存")
+                    lastSyncedEnabled = settings.enabled
+                    vrScreen?.let { if (it.syncSettings(settings.enabled)) vrRuntime?.invalidate() }
+                    desktopScreen?.let { if (it.syncSettings(settings.enabled)) desktopRuntime?.invalidate() }
+                }
+                runtime?.invalidate()
+            }
+        }
+    }
+
     companion object {
         const val SECTION = "vrcft"
+        private const val PLUGIN_ID = "vrc-vrcft"
 
         /** 转发刷新间隔（毫秒）：合并同地址的最新值，约 50Hz 批量发送。 */
         private const val FLUSH_INTERVAL_MS = 20L
@@ -942,9 +1517,20 @@ class VrcftPlugin : Plugin {
         private const val RESTART_MAX_DELAY_MS = 30_000L
         private val MODULE_IMAGE_RECHECK = 30.seconds
         private const val UPLOAD_ZIP_PREFIX = "uploadzip|"
+        private const val DESKTOP_PAGE_KEY = "vrc-vrcft/main"
+        private const val VR_WINDOW_KEY = "vrc-vrcft.main"
+        private const val DESKTOP_DEFAULT_WIDTH = 1280f
+        private const val DESKTOP_DEFAULT_HEIGHT = 760f
+        private const val VR_WINDOW_CONTENT_WIDTH = 1000f
+        private const val VR_WINDOW_CONTENT_HEIGHT = 660f
+        private const val DESKTOP_LOOP_INTERVAL_MS = 700L
+        private const val DESKTOP_LOOKUP_INTERVAL_TICKS = 2
+        private const val MAX_DESKTOP_LOOKUPS = 15
+        private const val MAX_UPLOAD_ZIP_BYTES = 32 * 1024 * 1024
         private const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
         private const val WHEEL_KEY = "vrc-vrcft.toggle"
         private const val WHEEL_ACTION = "toggle"
+        private const val ACTION_OPEN_WINDOW = "open-window"
         private val JSON = Json { ignoreUnknownKeys = true }
 
         val PAGE = UiPage(

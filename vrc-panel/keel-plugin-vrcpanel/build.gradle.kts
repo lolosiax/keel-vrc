@@ -37,9 +37,10 @@ keel {
                 companyName = "lolosia"
             }
         }
-        // keelRun 也带上 console 与通用 WebView 壳插件，便于开发时查看
+        // keelRun 只带 console 与桌面主面板宿主；旧 WebView 壳窗口容易误触关闭并触发宿主退出，开发启动不再加载
         runPlugin("moe.lolosia.keel.plugins:keel-plugin-console:${libs.versions.keel.get()}@keel")
-        runPlugin("moe.lolosia.keel.plugins:keel-plugin-webview:${libs.versions.keel.get()}@keel")
+        // 桌面主面板宿主（keel-xr-ui 桌面运行时，替代 webview 壳；开发期从 mavenLocal 加载）
+        runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-desktop:${libs.versions.keel.get()}@keel")
         // 开发调试：同进程加载 keel-xr 的 ovr-mock-plugin、vrc-translate 与 vrc-vrcft（仅 runPlugin，不进入单 exe）
         val keelXrDir = rootProject.file((rootProject.findProperty("keel.xr.dir") as String?) ?: "../keel-xr")
         runPluginFile(
@@ -54,6 +55,10 @@ keel {
             rootProject.file("vrc-vrcft/keel-plugin-vrc-vrcft/build/keel/keel-plugin-vrc-vrcft-0.1.0.keel")
                 .absolutePath,
         )
+        // 联调新声明式 UI / 系统轮盘：-Pkeel.run.xrUi=true 时从 mavenLocal 加载 keel-xr-ui 宿主插件
+        if (providers.gradleProperty("keel.run.xrUi").orNull == "true") {
+            runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-ui:${libs.versions.keel.get()}@keel")
+        }
     }
 }
 
@@ -79,6 +84,11 @@ kotlin {
         commonMain.dependencies {
             api(libs.keel.api)
             api(libs.keel.ui)
+            // 通用悬浮窗口/系统轮盘契约与宿主插件 PublicApi 来自上游 keel-xr
+            api(libs.keel.xr.api)
+            implementation(libs.keel.xr.ui)
+            implementation(libs.keel.plugin.xr.ui.api)
+            implementation(libs.keel.plugin.xr.desktop.api)
             implementation(project(":vrc-panel:core"))
         }
         nativeMain.dependencies {

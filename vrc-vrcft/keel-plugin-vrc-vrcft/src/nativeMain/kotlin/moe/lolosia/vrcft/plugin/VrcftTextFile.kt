@@ -36,6 +36,34 @@ internal object VrcftTextFile {
 
     fun writeText(path: String, text: String): Boolean = writeBytes(path, text.encodeToByteArray())
 
+    /** 读取文件全部字节；文件不存在或超过 [maxBytes] 返回 null。 */
+    fun readBytes(path: String, maxBytes: Int): ByteArray? {
+        val file = fopen(path, "rb") ?: return null
+        try {
+            val chunks = mutableListOf<ByteArray>()
+            var total = 0
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = buffer.usePinned { pinned ->
+                    fread(pinned.addressOf(0), 1u, buffer.size.toULong(), file).toInt()
+                }
+                if (read <= 0) break
+                chunks += buffer.copyOf(read)
+                total += read
+                if (total > maxBytes) return null
+            }
+            val result = ByteArray(total)
+            var offset = 0
+            for (chunk in chunks) {
+                chunk.copyInto(result, offset)
+                offset += chunk.size
+            }
+            return result
+        } finally {
+            fclose(file)
+        }
+    }
+
     /** 先写临时文件再改名，避免宿主读到写了一半的命令文件。 */
     fun writeTextAtomic(path: String, text: String): Boolean {
         val temp = "$path.tmp"

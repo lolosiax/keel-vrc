@@ -10,7 +10,7 @@
 - 产品名 **VRC Panel**：SteamVR 悬浮面板 + 桌面配置面板，提供 VRChat 好友位置浏览、一键加入/邀请、模型与 OSC 换装预设。
 - 插件 id `vrc-panel`、包根 `moe.lolosia.vrcpanel`、Gradle 工程名 `vrc-panel`、版本 `0.1.0`；`@UiApi` id `vrcpanel`；配置 section `vrcpanel`。
 - 对外扩展契约：`vrc-panel/keel-plugin-vrcpanel/api/`（Gradle 工程 `:vrc-panel:vrc-panel-api`）由 `@PublicApi` 机制经 `keelApiGenerate` + `keel.plugin.api` 生成并发布为 `moe.lolosia.keel:vrc-panel-api:0.3.0-SNAPSHOT`；同仓扩展插件 `vrc-vrcft/`（`:vrc-vrcft:*`，id `vrc-vrcft`）直接依赖该工程，消费 `VrcPanelPlugin.avatarId()` / `sendOscMessages(...)`；外部独立插件经 `publishToMavenLocal` 的 Maven 坐标消费。`vrc-panel` 不反向依赖扩展插件内部实现。
-- 形态：**C/C++ 混合 + OpenVR** 的 Keel 工程：K/N 插件 + Compose wasmJs 配置面板 + `keel-plugin-webview` 通用 WebView2 壳 + 原生 DLL `vrcp_engine.dll`（OpenVR 悬浮窗 / RmlUi 离屏渲染 / 通用 surface 管理 / VR 输入）。
+- 形态：**C/C++ 混合 + OpenVR** 的 Keel 工程：K/N 插件 + Compose wasmJs 配置面板 + `keel-plugin-webview` 通用 WebView2 壳 + 原生 DLL `vrcp_engine.dll`（OpenVR 悬浮窗 / RmlUi 离屏渲染 / 通用 surface 管理 / VR 输入）。**UI 已决定全部迁往 `keel-xr-ui` 并弃用 WebView/Compose/RmlUi**，迁移前不再扩展这些旧 UI；缺口与待办见 [doc/UI迁移到keel-xr-ui待办.md](../doc/UI迁移到keel-xr-ui待办.md)。
   - `vrcp_engine.dll` **只保留 OpenVR 后端**：创建 SteamVR Dashboard 悬浮窗（世界内 active 主菜单，`ShowDashboard` 唤出，激光指针可交互）、可选旧 HMD 跟随悬浮窗（`overlayEnabled` 默认 `false`）与轮盘悬浮窗。**默认把同进程 `keel-webview` 的实时 WebView 画面镜像到 Dashboard 悬浮窗**（`dashboardView = "webview"`，所有插件页面与开关都能在 VR 内操作，鼠标事件经 DevTools Protocol 注入页面）；RmlUi 渲染到 D3D11 离屏纹理后以 `TextureType_DirectX` 提交 `IVROverlay`，用于回退主面板、轮盘与插件 surface。旧桌面预览窗口（`vrcp_ui.cpp` / `displayMode=window`）已删除。
   - 轮盘为扁平 8 扇区注册表（0=右逆时针每 45°）：默认静音 / 主菜单 / 社交 / 实时翻译 / 面捕设置 / 服装设置，6、7 留空；扇区槽位由插件侧注册表经 `vrcp_wheel_set_slots` 推送，用户可在设置里自由勾选、排序与覆盖图标（`wheelLayout` / `wheelIcons`），空扇区不显示、不参与高亮/确认/震动。
   - 无 VR 调试由配置 `runtimeMode = "vr" | "desktop"` 决定：`vr` 使用真实 SteamVR 的 `openvr_api.dll`；`desktop` 加载 sibling `../keel-xr` 仓库的开发用 `ovr-mock-plugin`（通过 `runPluginFile` 只进开发启动）物化的 mock `openvr_api.dll`。发行 exe 不含 mock，选择 `desktop` 时给出明确错误，不会回退桌面窗口。
@@ -47,8 +47,8 @@ vrc-panel/                            （总仓 keel-vrc 下的插件组目录�
 
 ## 2. 版本与依赖
 
-- 版本唯一来源 `gradle/libs.versions.toml`：Kotlin `2.4.20`、KSP `2.3.12`、Compose `1.11.1`、kotlinx-serialization `1.11.0`、coroutines `1.11.0`、keel `0.3.0-SNAPSHOT`。
-- keel 工件从本机 mavenLocal 解析，先确保 `E:\Dev\Kotlin\keel` 执行过 `publishAllToMavenLocal`。
+- 版本唯一来源 `gradle/libs.versions.toml`：Kotlin `2.4.20`、KSP `2.3.12`、Compose `1.11.1`、kotlinx-serialization `1.11.0`、coroutines `1.11.0`、keel `0.3.0-SNAPSHOT`、keel-xr `0.3.0-SNAPSHOT`。
+- keel 工件从本机 mavenLocal 解析，先确保 `E:\Dev\Kotlin\keel` 执行过 `publishAllToMavenLocal`；keel-xr 工件（`moe.lolosia.keel.xr:keel-xr-api` / `keel-xr-ui`、`moe.lolosia.keel:keel-plugin-xr-ui-api`、宿主插件 `moe.lolosia.keel.plugins:keel-plugin-xr-ui:0.3.0-SNAPSHOT@keel`）同样需 `E:\Dev\Kotlin\keel-xr` 先发布到 mavenLocal。`vrc-panel-api` 传递依赖 `keel-xr-api`。
 - `keelAbi { version = libs.versions.keel.get() }` 必须显式指向 keel 版本（不是插件 0.1.0）。
 - 总仓根 `build.gradle.kts` 的 `allprojects { version = keelVersion }` 只为 `keel.plugin.api` 发布 `vrc-panel-api` 时与 `keel-api` 同版本；插件模块自身仍显式 `version = "0.1.0"`。
 - `:vrc-panel:vrc-panel-api` 的 `build.gradle.kts` 显式让编译任务依赖 `:vrc-panel:keel-plugin-vrcpanel:keelApiGenerate`：多模块下 `keel.plugin.api` 只按 `rootProject` 查找该任务。
@@ -82,8 +82,11 @@ vrc-panel/                            （总仓 keel-vrc 下的插件组目录�
   - 轮盘、插件 surface 与 RmlUi 回退面板不受影响；镜像模式下 RmlUi 主面板暂停渲染但模型继续同步。
 - RmlUi 面板公共代码在 `native/src/vrcp_panel.{h,cpp}`（字体、模型绑定、文档装载、动作回调）；OpenVR 悬浮窗与通用 surface 在 `native/src/vrcp_openvr.cpp`，surface 写入侧在 `native/src/vrcp_surfaces.cpp`；改面板/模型只改公共代码与 `native/ui/`。
 - 通用 overlay surface（MVVM）：
-  - C ABI：`vrcp_surface_create/destroy/set_document/view_model_*/resize/set_transform/set_visible/set_input/simulate_touch`；每个 surface 独立 RmlUi context 与 D3D11 纹理，文档只在 `rml/rcss` 变化时重载，模型按 revision 比较后仅对变化变量 `DirtyVariable`。
-  - RML 数据模型 `surface` 固定标量：`title`、`subtitle`、`status`、`source`、`target`、`original`、`translated`、`previous`、`note`、`error`；布尔：`hasError`、`hasContent`、`hasPrevious`、`rowsEmpty`（缺省可按字符串推导）；行数组 `rows` 字段 `key/title/meta/value/state/action/arg`。`data-event-click="action('name','arg')"` 与 touch/pointer 事件经 `vrcp_surface_event_callback` 入队，再通过 Keel Messenger `target = key 前缀（插件 id）`、channel `vrc-panel/overlay-event`、JSON 载荷 `VrcPanelOverlayEvent` 回传所属插件。
+  - 对外契约复用上游 `keel-xr-api`：`VrcPanelOverlaySurface` 包裹 `OverlaySurfaceDescriptor`（key/title/宽高/显隐/交互/输入模式/`OverlayTransform`），事件回传 JSON 使用 `OverlaySurfaceEvent`；不再在 `vrc-panel-api` 里重复定义变换/事件 DTO。
+  - C ABI：`vrcp_surface_create/destroy/set_document/view_model_*/resize/set_transform/set_visible/set_input/simulate_touch`；每个 surface 独立 RmlUi context 与 D3D11 纹理，文档只在 `rml/rcss` 变化时重载，模型按 revision 比较后仅对变化变量 `DirtyVariable`。`OverlayInputMode.cValue` 直接作为 `input_mode` 传给 C ABI。
+  - RML 数据模型 `surface` 固定标量：`title`、`subtitle`、`status`、`source`、`target`、`original`、`translated`、`previous`、`note`、`error`；布尔：`hasError`、`hasContent`、`hasPrevious`、`rowsEmpty`（缺省可按字符串推导）；行数组 `rows` 字段 `key/title/meta/value/state/action/arg`。`data-event-click="action('name','arg')"` 与 touch/pointer 事件经 `vrcp_surface_event_callback` 入队，再通过 Keel Messenger `target = key 前缀（插件 id）`、channel `vrc-panel/overlay-event`、JSON 载荷 `OverlaySurfaceEvent` 回传所属插件。
+  - 轮盘已迁移：检测到 `keel-xr-ui` 宿主（`-Pkeel.run.xrUi=true`，从 mavenLocal 加载）时，vrc-panel 把自己的槽位（静音固定左扇区、主菜单/社交/服装设置自动扇区）经 `KeelXrUiPlugin.updateWheelDeclaration` 注册到系统轮盘，`onMessage` 处理 `keel-xr/wheel-event` 的 `WheelEvent.SlotSelected` 并转成现有 `NativeAction`，启动引擎时把 `wheelEnabled` 置 false 关闭 `vrcp_engine` 自有轮盘；`onEnable` 因启用顺序可能早于宿主注册，会先用 `ctx.onWorker { keelXrUiPluginOrNull }` 短暂等待（最多 1.5s）再启动引擎。宿主缺席时回退原 `registerWheelEntry`/`vrcp_wheel_set_slots` 旧链路；旧 `wheelLayout`/`wheelIcons` 设置只作用于旧链路（`wheelIcons` 的已知图标名会映射到系统轮盘内置矢量图标）。
+  - 过渡期 `vrc-panel` 仍保留 RmlUi surface、toast 与自有 WebView/RmlUi 面板，待单一 OpenVR 初始化者切换后迁移/删除；`keel-plugin-webview` 上游已标记 legacy。
   - 低层逃生口：`vrcp_engine_get_native_context` 返回当前 `IVRSystem*/IVROverlay*/IVRInput*/ID3D11Device*/ID3D11DeviceContext*` 与 `generation`；调用方必须校验 `abi_version`/`generation`，引擎重启后旧指针失效，不得调用 `VR_ShutdownInternal`。
 - RmlUi 数据模型 / action 命名（`native/ui/panel.rml` 与 `native/src/vrcp_panel.cpp`、`keel-plugin-vrcpanel/.../EngineApi.kt` 必须同步维护）：
   - 模型 `main` 标量：`account`、`status`、`summary`、`notice`、`footer`、`emptyTitle`、`emptyDesc`；布尔：`loading`、`hasNotice`、`hasRows`、`empty`；数组：`instances`。

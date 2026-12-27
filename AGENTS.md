@@ -58,11 +58,16 @@ keel-vrc/
 - 不要在子插件里再放独立 `settings.gradle.kts` / wrapper / `libs.versions.toml`；全系列共享根构建与版本目录。
 - 公共模块只作兼容转发会引入冗余；插件间共享代码优先走 `@PublicApi` 契约，确有通用工具再抽共享模块并在本文件登记。
 - `ovr-mock-plugin` 只是开发用的外部运行时模拟器：不得被 `vrc-translate` 的 `executable.include(...)` 或任何发行包依赖；`vrc-panel` / `vrc-translate` 的 `keelPrepareRun` 才通过 `runPluginFile` 从 `../keel-xr/ovr-mock-plugin/...` 加载它。
+- 上游 `keel-xr-ui` 宿主插件（窗口/系统轮盘/声明式 UI）归属 `../keel-xr/keel-plugin-xr-ui`，已以 keel 插件坐标发布到 mavenLocal（`moe.lolosia.keel.plugins:keel-plugin-xr-ui:0.3.0-SNAPSHOT@keel`）：开发期只有显式 `-Pkeel.run.xrUi=true` 才通过 `runPlugin(...)` 加载联调，默认不加载、暂不进发行包（待单一 OpenVR 初始化者切换后再内嵌）。
+- 上游桌面主面板宿主 `keel-plugin-xr-desktop`（`../keel-xr/keel-plugin-xr-desktop`）已发布 `moe.lolosia.keel:keel-plugin-xr-desktop-api:0.3.0-SNAPSHOT` 与 `moe.lolosia.keel.plugins:keel-plugin-xr-desktop:0.3.0-SNAPSHOT@keel`：三个插件的 `keelRun` 已默认 `runPlugin(...)` 加载它，用于承载各插件 `registerDesktopPage` 提交的 KXDL 页面帧；单 exe 内嵌待阶段 3。
+- `keel-ui`、`keel-ui-ksp` 与 `keel-plugin-webview` 已从 `keel` 迁入 `keel-xr` 发布（坐标与版本不变，均需先发布到 mavenLocal）；`keel-plugin-webview` 已标记为 legacy，只作为现有 Compose wasmJs 配置面板的过渡宿主，不再扩展新页面。
+- **UI 方向（2026-12-27 确认）**：彻底弃用 WebView 与 Compose wasmJs 页面，所有桌面/VR UI 统一迁移到 `keel-xr-ui`（主题跟随 `VrcTheme`，布局沿用现有页面）；桌面保留主操作面板显示页面内容（由 `keel-plugin-xr-desktop` 承载），VR 内每个插件使用独立的可关闭悬浮窗口（只显示本插件页面），窗口记忆上次关闭时的大小与位置与关闭状态。阶段 2 首轮已落地（`vrc-translate` / `vrc-panel` / `vrc-vrcft` 的桌面页面与 VR 外部窗口；上游 a293876 已补 `Image` 节点并接入模块图片）；剩余阶段 3 旧栈清理（Compose wasmJs / webview / RmlUi 退役），清理前旧 UI 仅作 fallback 保留；进度与缺口见 [doc/UI迁移到keel-xr-ui待办.md](doc/UI迁移到keel-xr-ui待办.md)。
 
 ## 2. 版本、依赖与发布规则
 
-- 版本唯一来源 `gradle/libs.versions.toml`：Kotlin `2.4.20`、KSP `2.3.12`、Compose `1.11.1`、kotlinx-serialization `1.11.0`、coroutines `1.11.0`、keel `0.3.0-SNAPSHOT`。所有插件必须用同一套 Kotlin / Compose / keel 版本。
+- 版本唯一来源 `gradle/libs.versions.toml`：Kotlin `2.4.20`、KSP `2.3.12`、Compose `1.11.1`、kotlinx-serialization `1.11.0`、coroutines `1.11.0`、keel `0.3.0-SNAPSHOT`、keel-xr `0.3.0-SNAPSHOT`。所有插件必须用同一套 Kotlin / Compose / keel 版本。
 - keel 工件从本机 mavenLocal 解析，先确保 `e:/Dev/Kotlin/keel` 执行过 `publishAllToMavenLocal`。
+- keel-xr 工件同样来自本机 mavenLocal，先确保 `e:/Dev/Kotlin/keel-xr` 已发布：`moe.lolosia.keel.xr:keel-xr-api`、`moe.lolosia.keel.xr:keel-xr-ui`、`moe.lolosia.keel:keel-plugin-xr-ui-api`、`moe.lolosia.keel:keel-plugin-xr-desktop-api`、`moe.lolosia.keel.plugins:keel-plugin-xr-ui:0.3.0-SNAPSHOT@keel`、`moe.lolosia.keel.plugins:keel-plugin-xr-desktop:0.3.0-SNAPSHOT@keel`（以及迁入的 `moe.lolosia.keel:keel-ui` / `keel-ui-ksp`、`moe.lolosia.keel.plugins:keel-plugin-webview`；均 `0.3.0-SNAPSHOT`）。`keel-xr-api` 是通用悬浮窗口/轮盘/窗口/桌面宿主协议契约的唯一真源（vrc-panel 的 overlay surface DTO 直接复用它，不再重复定义）；消费方在 catalog 统一用 `libs.keel.xr.*` / `libs.keel.plugin.xr.ui.api` / `libs.keel.plugin.xr.desktop.api`。
 - 根 `build.gradle.kts` 用 `allprojects { version = keelVersion }`：`keel.plugin.api` 会按 `rootProject.version` 发布 api 工件并自动依赖同版本 `keel-api`，因此根版本必须等于 keel 版本；各插件模块仍显式写自己的插件版本（如 `version = "0.1.0"`）。
 - 同仓插件间只允许依赖对方的 `*-api` 工程（例如 `api(project(":vrc-panel:vrc-panel-api"))`），禁止直接 `implementation` 对方内部模块；同时保留 `:vrc-panel:vrc-panel-api:publishToMavenLocal` 供外部独立插件消费 Maven 坐标。
 - 新增依赖先改 catalog，不在子模块写死版本。
@@ -120,9 +125,13 @@ keel-vrc/
 .\gradlew.bat :vrc-vrcft:keel-plugin-vrc-vrcft:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 .\gradlew.bat :vrc-panel:keel-plugin-vrcpanel:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
 .\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelRun "-Pkeel.run.serveMs=9000" "-Pkeel.run.port=off"
+# 联调 keel-xr-ui 宿主（声明式窗口/系统轮盘）：追加 -Pkeel.run.xrUi=true（从 mavenLocal 加载宿主插件）
+# 需要 vrc-panel 运行模式为 desktop（ovr-mock）与宿主共享同一个 mock OpenVR 运行时；真机 SteamVR 下暂不要同时加载两者
+.\gradlew.bat :vrc-translate:keel-plugin-vrc-translate:keelRun "-Pkeel.run.serveMs=12000" "-Pkeel.run.port=off" "-Pkeel.run.xrUi=true"
 ```
 
 - 开发调试用 `ovr-mock-plugin` 在 sibling `../keel-xr` 仓库单独构建：`cd ../keel-xr && gradlew.bat :ovr-mock-plugin:native:nativeBuild :ovr-mock-plugin:keel-plugin-ovr-mock:keelPackage`。
+- `keel-xr-ui` 宿主从 mavenLocal 坐标加载（`moe.lolosia.keel.plugins:keel-plugin-xr-ui:0.3.0-SNAPSHOT@keel`），无需再构建 sibling 文件；注意 `keel-xr-ui` 演示插件自带轮盘示例槽位（左/上/下），会与业务插件争抢 8 个扇区，生产前需在上游移除示例槽位。迁移期间 `vrc-panel` 仍是自有 OpenVR 初始化者，只能在 dev/mock（vrc-panel `runtimeMode=desktop`）下与 `keel-xr-ui` 并存联调，真机切换单一 OpenVR 初始化者属后续阶段。
 
 - 改代码至少跑对应 `keelRun` 冒烟；改 C ABI 必须真实调用一次；改面板必须验证 WebView2 页面 RPC；改原生渲染必须真机（SteamVR）验证。
 - 环境：JDK 21、Visual Studio + CMake（vrc-panel / vrc-translate 的 native 需要）、WebView2 Runtime、SteamVR；Node/pnpm 由 wasm 构建自动使用。
