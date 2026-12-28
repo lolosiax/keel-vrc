@@ -1,6 +1,7 @@
 package moe.lolosia.vrcpanel.plugin
 
 import kotlin.concurrent.Volatile
+import kotlin.time.Clock
 import kotlinx.cinterop.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -9,6 +10,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.lolosia.keel.api.Log
 import moe.lolosia.keel.api.PluginContext
+import moe.lolosia.vrcpanel.api.VrcPanelTrackingPose
+import moe.lolosia.vrcpanel.api.VrcPanelTrackingState
 import moe.lolosia.vrcpanel.model.VrcPanelOscRoute
 import platform.posix.*
 
@@ -16,8 +19,9 @@ import platform.posix.*
  * VRChat OSC 收发（UDP 9000 发 / 9001 收）。
  *
  * - 发送：`/avatar/parameters/<name>`（Bool/Int/Float）与 `/avatar/change`；
- * - 接收：解析 VRChat 出站消息，回显当前参数与 `/avatar/change`；
- * - 不做 OSCQuery 发现（后续接入），端口来自插件设置。
+ * - 接收：解析 VRChat 出站消息（含 OSC Bundle），回显当前参数与 `/avatar/change`；
+ * - 接收 `/tracking/vrsystem/<部位>/pose`（只读），保留最近一次的头显与左右手腕位姿；
+ * - 启动时同时拉起 [OscQueryService]，让 VRChat 按 OSCQuery 订阅把只读位姿推到同一个接收端口。
  */
 @OptIn(ExperimentalForeignApi::class)
 internal class OscService(
@@ -63,6 +67,24 @@ internal class OscService(
     private var receiveJob: Job? = null
     private var receiveFd: ULong = invalidSocket()
 
+    @Volatile
+    private var oscQuery: OscQueryService? = null
+
+    @Volatile
+    private var trackingHead: VrcPanelTrackingPose? = null
+
+    @Volatile
+    private var trackingLeftWrist: VrcPanelTrackingPose? = null
+
+    @Volatile
+    private var trackingRightWrist: VrcPanelTrackingPose? = null
+
+    @Volatile
+    private var trackingUpdatedAtMillis: Long = 0L
+
+    @Volatile
+    private var trackingPacketSeen: Boolean = false
+
     fun start() {
         if (receiveJob?.isActive == true) return
         if (!wsaStartup()) {
@@ -88,12 +110,23 @@ internal class OscService(
         receiveFd = fd
         listening = true
         lastError = ""
+        trackingHead = null
+        trackingLeftWrist = null
+        trackingRightWrist = null
+        trackingUpdatedAtMillis = 0L
+        trackingPacketSeen = false
         onStatusChanged()
         receiveJob = ctx.scope.launch(ctx.dispatchers.io) { receiveLoop(fd) }
         Log.info("OSC 监听已启动：127.0.0.1:$listenPort → 发送目标 $host:$port")
+        val query = OscQueryService(ctx, listenPort) { onStatusChanged() }
+        oscQuery = query
+        query.start()
     }
 
     fun stop() {
+        val query = oscQuery
+        oscQuery = null
+        query?.stop()
         receiveJob?.cancel()
         receiveJob = null
         val fd = receiveFd
@@ -101,11 +134,32 @@ internal class OscService(
         if (fd.toLong() >= 0) {
             runCatching { closesocket(fd) }
         }
+        trackingHead = null
+        trackingLeftWrist = null
+        trackingRightWrist = null
+        trackingUpdatedAtMillis = 0L
+        trackingPacketSeen = false
         if (listening) {
             listening = false
             onStatusChanged()
         }
     }
+
+    /** 最近一次收到的 VRChat VR 系统位姿（VRChat 世界坐标）；未收到时各部位为 null。 */
+    fun trackingState(): VrcPanelTrackingState = VrcPanelTrackingState(
+        head = trackingHead,
+        leftWrist = trackingLeftWrist,
+        rightWrist = trackingRightWrist,
+        updatedAtMillis = trackingUpdatedAtMillis,
+    )
+
+    val oscQueryAdvertised: Boolean get() = oscQuery?.running == true
+
+    val oscQueryHttpPort: Int get() = oscQuery?.httpPort ?: 0
+
+    val oscQueryError: String get() = oscQuery?.lastError.orEmpty()
+
+    fun oscQueryNote(): String = oscQuery?.statusNote().orEmpty()
 
     fun sendParameter(name: String, value: Value): Boolean {
         if (name.isBlank()) return false
@@ -241,21 +295,22 @@ internal class OscService(
         return prefix.isEmpty() || address.startsWith(prefix)
     }
 
-    private fun forwardInbound(raw: ByteArray, address: String) {
-        val routes = routesProvider().filter {
-            it.enabled && it.direction.equals("inbound", ignoreCase = true) && it.port in 1..65535 &&
-                routeMatches(it, address)
+    private fun forwardInbound(raw: ByteArray, messages: List<ParsedMessage>) {
+        val routes = routesProvider().filter { route ->
+            route.enabled && route.direction.equals("inbound", ignoreCase = true) && route.port in 1..65535 &&
+                messages.any { routeMatches(route, it.address) }
         }
         if (routes.isEmpty()) return
         val fd = socket(AF_INET, SOCK_DGRAM, 0)
         if (fd.toLong() < 0) return
+        val sampleAddress = messages.firstOrNull()?.address.orEmpty()
         try {
             for (route in routes) {
                 val routeHost = route.host.trim().ifBlank { "127.0.0.1" }
                 // 防环：不回本机监听端口
                 if (route.port == listenPort && (routeHost == "127.0.0.1" || routeHost == "localhost")) continue
                 if (!sendPacket(fd, routeHost, route.port, raw)) {
-                    lastRouteError = "OSC 入站路由 ${route.name.ifBlank { route.id }} 转发失败：$address"
+                    lastRouteError = "OSC 入站路由 ${route.name.ifBlank { route.id }} 转发失败：$sampleAddress"
                 }
             }
         } finally {
@@ -287,9 +342,10 @@ internal class OscService(
             }
             receivedCount += 1
             val raw = buffer.copyOf(count)
-            val parsed = parsePacket(raw) ?: continue
-            forwardInbound(raw, parsed.address)
-            dispatch(parsed)
+            val messages = parsePackets(raw)
+            if (messages.isEmpty()) continue
+            forwardInbound(raw, messages)
+            for (message in messages) dispatch(message)
         }
     }
 
@@ -305,6 +361,33 @@ internal class OscService(
                 val value = toValue(parsed.arguments.firstOrNull()) ?: return
                 onParameterChanged(name, value)
             }
+            parsed.address.startsWith("/tracking/vrsystem/") -> onTrackingPose(parsed)
+        }
+    }
+
+    private fun onTrackingPose(parsed: ParsedMessage) {
+        val arguments = parsed.arguments
+        if (arguments.size < 6) return
+        val values = DoubleArray(6) { index -> (arguments[index] as? Number)?.toDouble() ?: return }
+        if (values.any { !it.isFinite() }) return
+        val pose = VrcPanelTrackingPose(
+            x = values[0],
+            y = values[1],
+            z = values[2],
+            eulerX = values[3],
+            eulerY = values[4],
+            eulerZ = values[5],
+        )
+        when (parsed.address) {
+            "/tracking/vrsystem/head/pose" -> trackingHead = pose
+            "/tracking/vrsystem/leftwrist/pose" -> trackingLeftWrist = pose
+            "/tracking/vrsystem/rightwrist/pose" -> trackingRightWrist = pose
+            else -> return
+        }
+        trackingUpdatedAtMillis = Clock.System.now().toEpochMilliseconds()
+        if (!trackingPacketSeen) {
+            trackingPacketSeen = true
+            Log.info("已收到 VRChat /tracking/vrsystem 位姿（OSCQuery 订阅生效）")
         }
     }
 
@@ -351,22 +434,83 @@ internal class OscService(
         return out.toByteArray()
     }
 
-    private fun parsePacket(bytes: ByteArray): ParsedMessage? {
-        if (bytes.isEmpty()) return null
-        var offset = 0
+    private fun parsePackets(bytes: ByteArray): List<ParsedMessage> = parsePackets(bytes, 0, bytes.size, 0)
 
+    /** 解析 OSC 消息或 Bundle（嵌套深度上限 4 层）；VRChat 把三路 vrsystem 位姿装在一个 Bundle 里按帧下发。 */
+    private fun parsePackets(bytes: ByteArray, start: Int, end: Int, depth: Int): List<ParsedMessage> {
+        if (start < 0 || end > bytes.size || end - start < 8 || depth > 4) return emptyList()
+        if (isBundleHeader(bytes, start, end)) {
+            val out = ArrayList<ParsedMessage>()
+            var offset = start + 16
+            while (offset + 4 <= end) {
+                val size = readIntBigEndian(bytes, offset)
+                offset += 4
+                if (size <= 0 || offset + size > end) break
+                out += parsePackets(bytes, offset, offset + size, depth + 1)
+                offset += size
+            }
+            return out
+        }
+        val message = parseMessage(bytes, start, end) ?: return emptyList()
+        return listOf(message)
+    }
+
+    private fun isBundleHeader(bytes: ByteArray, start: Int, end: Int): Boolean {
+        if (end - start < 16) return false
+        val header = "#bundle"
+        for (index in header.indices) {
+            if (bytes[start + index] != header[index].code.toByte()) return false
+        }
+        return bytes[start + header.length].toInt() == 0
+    }
+
+    private fun readIntBigEndian(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+            (bytes[offset + 3].toInt() and 0xFF)
+
+    private fun parseMessage(bytes: ByteArray, start: Int, end: Int): ParsedMessage? {
+        val reader = PacketReader(bytes, start, end)
+        val address = reader.readString() ?: return null
+        val typeTag = reader.readString() ?: return null
+        if (!typeTag.startsWith(",")) return null
+        val arguments = mutableListOf<Any>()
+        for (tag in typeTag.drop(1)) {
+            when (tag) {
+                'i' -> arguments += reader.readInt() ?: return null
+                'f' -> {
+                    val bits = reader.readInt() ?: return null
+                    arguments += Float.fromBits(bits)
+                }
+                's' -> arguments += reader.readString() ?: return null
+                'T' -> arguments += true
+                'F' -> arguments += false
+                else -> return null
+            }
+        }
+        return ParsedMessage(address, arguments)
+    }
+
+    private class PacketReader(
+        private val bytes: ByteArray,
+        private var offset: Int,
+        private val end: Int,
+    ) {
         fun readString(): String? {
-            if (offset >= bytes.size) return null
-            var end = offset
-            while (end < bytes.size && bytes[end].toInt() != 0) end++
-            val text = bytes.copyOfRange(offset, end).decodeToString()
-            val next = end + 1
+            if (offset >= end) return null
+            var nul = offset
+            while (nul < end && bytes[nul].toInt() != 0) nul++
+            if (nul >= end) return null
+            val text = bytes.decodeToString(offset, nul)
+            val next = nul + 1
             offset = (next + 3) and 3.inv()
+            if (offset > end) return null
             return text
         }
 
         fun readInt(): Int? {
-            if (offset + 4 > bytes.size) return null
+            if (offset + 4 > end) return null
             val value = ((bytes[offset].toInt() and 0xFF) shl 24) or
                 ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
                 ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
@@ -374,26 +518,6 @@ internal class OscService(
             offset += 4
             return value
         }
-
-        val address = readString() ?: return null
-        if (address == "#bundle") return null
-        val typeTag = readString() ?: return null
-        if (!typeTag.startsWith(",")) return null
-        val arguments = mutableListOf<Any>()
-        for (tag in typeTag.drop(1)) {
-            when (tag) {
-                'i' -> arguments += readInt() ?: return null
-                'f' -> {
-                    val bits = readInt() ?: return null
-                    arguments += Float.fromBits(bits)
-                }
-                's' -> arguments += readString() ?: return null
-                'T' -> arguments += true
-                'F' -> arguments += false
-                else -> return null
-            }
-        }
-        return ParsedMessage(address, arguments)
     }
 
     private fun wsaStartup(): Boolean = memScoped {

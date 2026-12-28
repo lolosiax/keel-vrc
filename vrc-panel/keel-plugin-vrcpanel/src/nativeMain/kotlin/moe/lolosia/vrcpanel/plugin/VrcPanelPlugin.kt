@@ -71,6 +71,7 @@ import moe.lolosia.keel.api.onWorker
 import moe.lolosia.keel.ui.UiPage
 import moe.lolosia.vrcpanel.api.VrcPanelOscKind
 import moe.lolosia.vrcpanel.api.VrcPanelOscMessage
+import moe.lolosia.vrcpanel.api.VrcPanelTrackingState
 import moe.lolosia.vrcpanel.api.VrcPanelUiApi
 import moe.lolosia.vrcpanel.api.VrcPanelUiDispatcher
 import moe.lolosia.vrcpanel.api.VrcPanelUserProfile
@@ -647,7 +648,17 @@ class VrcPanelPlugin : Plugin {
         pipelineConnected = pipeline?.connected == true,
         apiReachable = apiReachable,
         oscListening = osc?.listening == true,
+        oscQueryAdvertised = osc?.oscQueryAdvertised == true,
+        oscQueryHttpPort = osc?.oscQueryHttpPort ?: 0,
+        oscQueryError = osc?.oscQueryError.orEmpty(),
     )
+
+    /**
+     * 最近一次从 VRChat `/tracking/vrsystem/` 只读输出收到的头显与左右手腕位姿（VRChat 世界坐标）。
+     * 需要 VRChat 开启 OSC 并在客户端允许发送 VR 系统位姿；未收到时各部位为 null。
+     */
+    @PublicApi
+    suspend fun trackingState(): VrcPanelTrackingState = osc?.trackingState() ?: VrcPanelTrackingState()
 
     /** 在线好友位置的只读快照（来自好友缓存与 Pipeline 增量事件）。 */
     @PublicApi
@@ -2044,7 +2055,9 @@ class VrcPanelPlugin : Plugin {
             return service.lastError.ifBlank { "未启动" }
         }
         val base = "OSC 监听 127.0.0.1:${settings.oscListenPort} · 目标 ${settings.oscHost}:${settings.oscPort}"
-        return if (oscParamCount >= 0) "$base · 当前模型参数 $oscParamCount 个" else base
+        val query = service.oscQueryNote()
+        val withQuery = if (query.isBlank()) base else "$base · $query"
+        return if (oscParamCount >= 0) "$withQuery · 当前模型参数 $oscParamCount 个" else withQuery
     }
 
     private suspend fun dispatchSurfaceEvent(event: SurfaceEvent) {

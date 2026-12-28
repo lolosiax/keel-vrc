@@ -14,4 +14,7 @@ data class VrcPanelAccountState(
     val pipelineConnected: Boolean = false,
     val apiReachable: Boolean = false,
     val oscListening: Boolean = false,
+    val oscQueryAdvertised: Boolean = false,
+    val oscQueryHttpPort: Int = 0,
+    val oscQueryError: String = "",
 )
