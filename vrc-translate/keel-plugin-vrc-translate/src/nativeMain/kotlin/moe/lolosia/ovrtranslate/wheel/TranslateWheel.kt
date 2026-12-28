@@ -19,7 +19,8 @@ internal class TranslateWheel(
     private val settingsProvider: () -> TranslationSettings,
     private val panelProvider: () -> VrcPanelPlugin?,
     private val xrHostProvider: () -> KeelXrUiPlugin?,
-    private val windowClosedProvider: () -> Boolean,
+    private val panelShownProvider: () -> Boolean,
+    private val settingsShownProvider: () -> Boolean,
 ) {
 
     @Volatile
@@ -80,15 +81,16 @@ internal class TranslateWheel(
         syncWheelMenu(running)
     }
 
-    /** 把翻译轮盘声明（根槽位 + 四个子项）同步到 keel-xr 系统轮盘。 */
+    /** 把翻译轮盘声明（根槽位 + 五个子项）同步到 keel-xr 系统轮盘。 */
     private suspend fun syncXrWheelDeclaration(running: Boolean) {
         val host = xrHostProvider() ?: return
         val settings = settingsProvider()
         val state = if (running) "已开启" else "已关闭"
         val remote = remoteLanguageLabel(settings.systemLanguage)
         val output = outputLanguageLabel(settings.micTargetLanguage)
-        val windowState = if (windowClosedProvider()) "已关闭" else "显示中"
-        val signature = "$state|$remote|$output|$windowState"
+        val panelState = if (panelShownProvider()) "显示中" else "已隐藏"
+        val settingsState = if (settingsShownProvider()) "显示中" else "已隐藏"
+        val signature = "$state|$remote|$output|$panelState|$settingsState"
         if (signature == xrWheelSign) return
         val declaration = WheelDeclaration(
             pluginId = PLUGIN_ID,
@@ -126,12 +128,20 @@ internal class TranslateWheel(
                             payload = output,
                         ),
                         WheelSlot(
-                            id = "vrc-translate.window",
-                            title = "设置",
+                            id = "vrc-translate.panel",
+                            title = "翻译面板：$panelState",
                             iconId = "default",
                             order = 3,
-                            action = ACTION_OPEN_WINDOW,
-                            payload = windowState,
+                            action = ACTION_TOGGLE_PANEL,
+                            payload = panelState,
+                        ),
+                        WheelSlot(
+                            id = "vrc-translate.settings",
+                            title = "设置：$settingsState",
+                            iconId = "default",
+                            order = 4,
+                            action = ACTION_TOGGLE_SETTINGS,
+                            payload = settingsState,
                         ),
                     ),
                 ),
@@ -216,8 +226,11 @@ internal class TranslateWheel(
 
     companion object {
         const val WHEEL_KEY = "vrc-translate.toggle"
+        const val PANEL_SLOT_ID = "vrc-translate.panel"
+        const val SETTINGS_SLOT_ID = "vrc-translate.settings"
         private const val PLUGIN_ID = "vrc-translate"
         private const val WHEEL_ACTION = "toggle"
-        private const val ACTION_OPEN_WINDOW = "open-window"
+        const val ACTION_TOGGLE_PANEL = "toggle-panel"
+        const val ACTION_TOGGLE_SETTINGS = "toggle-settings"
     }
 }

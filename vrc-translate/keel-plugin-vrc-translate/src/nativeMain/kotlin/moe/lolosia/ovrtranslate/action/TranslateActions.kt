@@ -29,6 +29,8 @@ internal class TranslateActions(
             ACTION_STOP -> stopFromUi()
             ACTION_CONSOLE -> openConsoleFromUi()
             ACTION_OPEN_WINDOW -> xrUiProvider()?.requestReopenWindow()
+            ACTION_TOGGLE_PANEL -> xrUiProvider()?.togglePanelVisible()
+            ACTION_TOGGLE_SETTINGS -> xrUiProvider()?.toggleSettingsWindow()
             ACTION_WHEEL_TOGGLE -> toggleFromWheel()
             ACTION_WHEEL_REMOTE -> cycleLanguageFromWheel(true)
             ACTION_WHEEL_OUTPUT -> cycleLanguageFromWheel(false)
@@ -143,6 +145,8 @@ internal class TranslateActions(
         const val ACTION_STOP = "stop"
         const val ACTION_CONSOLE = "console"
         const val ACTION_OPEN_WINDOW = "open-window"
+        const val ACTION_TOGGLE_PANEL = "toggle-panel"
+        const val ACTION_TOGGLE_SETTINGS = "toggle-settings"
         const val ACTION_WHEEL_TOGGLE = "wheel-toggle"
         const val ACTION_WHEEL_REMOTE = "wheel-remote"
         const val ACTION_WHEEL_OUTPUT = "wheel-output"

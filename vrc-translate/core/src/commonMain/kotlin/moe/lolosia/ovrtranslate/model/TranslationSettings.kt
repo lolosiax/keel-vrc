@@ -35,6 +35,10 @@ data class LlmConfig(
  * @property micLanguage 麦克风 ASR 语言：`auto` / `zh` / `ja` / `en`
  * @property micTargetLanguage 麦克风译文目标语言（送到 VRChat 聊天框）
  * @property proxy 显式 HTTP 代理（如 `http://127.0.0.1:7890`）；留空表示直连
+ * @property engineEnabled 翻译引擎是否开启（持久化上次启停状态，启动时据此决定是否自动启动）
+ * @property panelBackgroundOpacity 翻译面板卡片背景不透明度（0..1，仅背景，不影响窗口整体不透明度）
+ * @property panelThemeId 翻译面板主题配色 id；空串表示跟随系统主题
+ * @property panelReadOnly 翻译面板是否只读（只读时隐藏窗口控件且不可移动/缩放；仅由本设置面板控制）
  */
 @Serializable
 data class TranslationSettings(
@@ -54,6 +58,10 @@ data class TranslationSettings(
     val proxy: String = "http://127.0.0.1:7890",
     val whisperModelUrl: String = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
     val whisperModelFile: String = "ggml-base.bin",
+    val engineEnabled: Boolean = false,
+    val panelBackgroundOpacity: Float = 0.85f,
+    val panelThemeId: String = "",
+    val panelReadOnly: Boolean = true,
 ) {
 
     /** 麦克风译文目标语言的提示词名称。 */

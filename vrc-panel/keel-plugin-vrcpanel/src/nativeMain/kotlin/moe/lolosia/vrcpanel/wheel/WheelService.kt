@@ -364,7 +364,7 @@ internal class WheelService(
                 WheelSlot(
                     id = "vrc-panel.mute",
                     title = muteTitle,
-                    sector = WheelSector.LEFT,
+                    sector = WheelSector.RIGHT,
                     iconId = xrWheelIcon(settings, "vrc-panel.mute", if (micMuted) "mute" else "mic"),
                     order = 0,
                     visible = visible,

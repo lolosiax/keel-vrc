@@ -1,5 +1,6 @@
 package moe.lolosia.ovrtranslate.xr
 
+import kotlin.math.roundToInt
 import moe.lolosia.keelxr.ui.graphics.UiColor
 import moe.lolosia.keelxr.ui.runtime.ButtonKind
 import moe.lolosia.keelxr.ui.runtime.ChoiceItem
@@ -71,6 +72,7 @@ class TranslationDesktopScreen(
                     scroll(modifier = Modifier().fillMaxWidth().fillMaxHeight(), key = "translate.settings") {
                         column(modifier = Modifier().fillMaxWidth().padding(MicaStyle.space12), spacing = MicaStyle.space12) {
                             captureSection(runtime, colors)
+                            panelSection(runtime, colors)
                             llmSection(runtime, colors)
                             runtimeSection(runtime, colors)
                         }
@@ -244,13 +246,6 @@ class TranslationDesktopScreen(
                 onChange = { change(settings.copy(micEnabled = it)) },
             )
             switch(
-                id = "translate.overlayEnabled",
-                label = "显示翻译悬浮窗",
-                checked = settings.overlayEnabled,
-                modifier = Modifier().fillMaxWidth(),
-                onChange = { change(settings.copy(overlayEnabled = it)) },
-            )
-            switch(
                 id = "translate.oscEnabled",
                 label = "把译文发送到 VRChat 聊天框（经 VRC Panel OSC）",
                 checked = settings.oscEnabled,
@@ -280,6 +275,52 @@ class TranslationDesktopScreen(
                 options = listOf("en" to "英语", "ja" to "日语", "zh" to "中文"),
                 selected = settings.micTargetLanguage,
                 onSelect = { change(settings.copy(micTargetLanguage = it)) },
+            )
+        }
+    }
+
+    private fun UiScope.panelSection(runtime: UiRuntime, colors: VrcColorScheme) {
+        card(modifier = Modifier().fillMaxWidth(), spacing = MicaStyle.space8) {
+            sectionTitle("翻译面板", colors)
+            text(
+                "背景不透明度只影响面板底色，与窗口整体不透明度无关；只读状态仅由本设置控制。",
+                fontSize = 11f,
+                color = colors.textSecondary,
+            )
+            switch(
+                id = "translate.overlayEnabled",
+                label = "显示翻译面板",
+                checked = settings.overlayEnabled,
+                modifier = Modifier().fillMaxWidth(),
+                onChange = { change(settings.copy(overlayEnabled = it)) },
+            )
+            switch(
+                id = "translate.panelReadOnly",
+                label = "翻译面板只读（取消后可移动、缩放、调整窗口）",
+                checked = settings.panelReadOnly,
+                modifier = Modifier().fillMaxWidth(),
+                onChange = { change(settings.copy(panelReadOnly = it)) },
+            )
+            column(modifier = Modifier().fillMaxWidth(), spacing = 4f) {
+                text(
+                    "背景不透明度：${(settings.panelBackgroundOpacity.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                    fontSize = 12f,
+                    color = colors.textSecondary,
+                )
+                slider(
+                    id = "translate.panelBackgroundOpacity",
+                    value = settings.panelBackgroundOpacity.coerceIn(0f, 1f),
+                    modifier = Modifier().fillMaxWidth(),
+                    onChange = { change(settings.copy(panelBackgroundOpacity = it.coerceIn(0f, 1f))) },
+                )
+            }
+            choiceRow(
+                runtime, colors,
+                id = "translate.panelThemeId",
+                label = "主题与配色",
+                options = listOf("" to "跟随系统") + VrcColorSchemePresets.all.map { it.id to panelThemeLabel(it.id) },
+                selected = settings.panelThemeId,
+                onSelect = { change(settings.copy(panelThemeId = it)) },
             )
         }
     }
@@ -458,9 +499,42 @@ class TranslationDesktopScreen(
         "" -> "未知"
         else -> code
     }
+
+    private fun panelThemeLabel(id: String): String = when (id) {
+        "blue-white" -> "蓝白"
+        "purple-white" -> "紫白"
+        "orange-white" -> "橙白"
+        "red-white" -> "红白"
+        "mono-white" -> "黑白"
+        "vrc-blue-black" -> "蓝黑"
+        "vrc-green-black" -> "绿黑"
+        else -> VrcColorSchemePresets.byId(id)?.displayName ?: id
+    }
 }
 
 /** 插件页面主题：沿用 VrcTheme 云母配色，但把阴影改为低透明度中性色，避免桌面后端分层阴影发蓝发亮。 */
 internal fun translateXrTheme(): VrcTheme = VrcTheme(
     colors = VrcColorSchemePresets.default.copy(shadow = UiColor.opaque(0x000000).withAlpha(0.08f)),
 )
+
+/** 翻译面板主题：空 themeId 跟随系统主题；背景不透明度同时压低内容区各类底色透明度。 */
+internal fun translatePanelTheme(themeId: String, backgroundOpacity: Float): VrcTheme {
+    val base = if (themeId.isBlank()) {
+        translateXrTheme()
+    } else {
+        VrcTheme(colors = VrcColorSchemePresets.byId(themeId) ?: VrcColorSchemePresets.default)
+    }
+    val c = base.colors
+    val alpha = backgroundOpacity.coerceIn(0f, 1f)
+    return base.copy(
+        colors = c.copy(
+            canvas = c.canvas.withAlpha(alpha),
+            surface = c.surface.withAlpha(alpha),
+            surfaceAlt = c.surfaceAlt.withAlpha(alpha),
+            glassRegular = c.glassRegular.withAlpha(c.glassRegular.alpha * alpha),
+            glassThick = c.glassThick.withAlpha(c.glassThick.alpha * alpha),
+            glassThickest = c.glassThickest.withAlpha(c.glassThickest.alpha * alpha),
+            shadow = c.shadow.withAlpha(c.shadow.alpha * alpha),
+        ),
+    )
+}

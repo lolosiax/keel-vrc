@@ -25,6 +25,7 @@ import moe.lolosia.keelxr.api.WindowCapabilities
 import moe.lolosia.keelxr.api.WindowDeclaration
 import moe.lolosia.keelxr.api.WindowEvent
 import moe.lolosia.keelxr.api.WindowEventType
+import moe.lolosia.keelxr.api.WindowFrame
 import moe.lolosia.keelxr.api.WindowFramePayload
 import moe.lolosia.keelxr.api.WindowInputEvent
 import moe.lolosia.keelxr.api.WindowInputType
@@ -81,6 +82,17 @@ internal class TranslateXrUi(
     private var xrUiWindowClosed = false
     private var xrUiWindowInitialized = false
     private var xrUiOpenRequested = false
+    private var lastPanelDeclaration: WindowDeclaration? = null
+
+    private var settingsRuntime: UiRuntime? = null
+    private var settingsWindowReady = false
+    private var settingsWindowClosed = true
+    private var settingsWindowInitialized = false
+    private var settingsWindowDesiredVisible = false
+    private var settingsWindowVisible: Boolean? = null
+    private var settingsWindowErrorNoted = false
+    private var settingsFrameRevision = 0
+    private var settingsSubmittedRevision = -1
 
     private var desktopHost: KeelXrDesktopPlugin? = null
     private var desktopRuntime: UiRuntime? = null
@@ -100,6 +112,14 @@ internal class TranslateXrUi(
 
     val isWindowReady: Boolean
         get() = xrUiWindowReady
+
+    /** 翻译面板当前是否实际显示（已注册、未被关闭且可见）。 */
+    val isPanelShown: Boolean
+        get() = xrUiWindowReady && !xrUiWindowClosed && xrUiVisible != false
+
+    /** 设置面板当前是否实际显示。 */
+    val isSettingsShown: Boolean
+        get() = settingsWindowReady && !settingsWindowClosed && settingsWindowVisible == true
 
     val desktopScreenRef: TranslationDesktopScreen?
         get() = desktopScreen
@@ -123,7 +143,10 @@ internal class TranslateXrUi(
         val screen = TranslationDesktopScreen(
             onSettingsChange = { next -> handleScreenSettings(next) },
             onAction = { action -> uiEvents.trySend(UiEvent.Action(action)) },
-            onInvalidate = { desktopRuntime?.invalidate() },
+            onInvalidate = {
+                desktopRuntime?.invalidate()
+                settingsRuntime?.invalidate()
+            },
         )
         val desktopUi = UiRuntime(translateXrTheme(), screen)
         desktopUi.resize(DESKTOP_DEFAULT_WIDTH, DESKTOP_DEFAULT_HEIGHT)
@@ -133,6 +156,18 @@ internal class TranslateXrUi(
         desktopLookupTicks = 0
         desktopLookupAttempts = 0
         desktopSubmittedRevision = -1
+        val settingsUi = UiRuntime(translateXrTheme(), screen)
+        settingsUi.resize(XR_SETTINGS_CONTENT_WIDTH, XR_SETTINGS_CONTENT_HEIGHT)
+        settingsRuntime = settingsUi
+        settingsWindowReady = false
+        settingsWindowClosed = true
+        settingsWindowInitialized = false
+        settingsWindowDesiredVisible = false
+        settingsWindowVisible = null
+        settingsWindowErrorNoted = false
+        settingsFrameRevision = 0
+        settingsSubmittedRevision = -1
+        lastPanelDeclaration = null
 
         overlayJob = ctx.scope.launch(ctx.dispatchers.io) {
             while (isActive) {
@@ -165,8 +200,18 @@ internal class TranslateXrUi(
         xrUiWindowClosed = false
         xrUiWindowInitialized = false
         xrUiOpenRequested = false
+        lastPanelDeclaration = null
         xrUiRuntime = null
         xrUiScreen = null
+        settingsRuntime = null
+        settingsWindowReady = false
+        settingsWindowClosed = true
+        settingsWindowInitialized = false
+        settingsWindowDesiredVisible = false
+        settingsWindowVisible = null
+        settingsWindowErrorNoted = false
+        settingsFrameRevision = 0
+        settingsSubmittedRevision = -1
         pendingApplySettings = null
         val currentDesktopHost = desktopHost
         desktopHost = null
@@ -201,6 +246,19 @@ internal class TranslateXrUi(
         uiEvents.trySend(UiEvent.Action(action))
     }
 
+    /** 更新并持久化翻译面板显隐设置（overlayEnabled），同时刷新两个设置视图。 */
+    private fun stageOverlayEnabled(enabled: Boolean) {
+        val current = settingsProvider()
+        if (current.overlayEnabled == enabled) return
+        val next = current.copy(overlayEnabled = enabled)
+        stageSettings(next)
+        desktopScreen?.updateSettings(next)
+        pendingApplySettings = next
+        pendingApplyTicks = 1
+        desktopRuntime?.invalidate()
+        settingsRuntime?.invalidate()
+    }
+
     private fun handleScreenSettings(next: TranslationSettings) {
         val reopening = !settingsProvider().overlayEnabled && next.overlayEnabled
         stageSettings(next)
@@ -216,19 +274,44 @@ internal class TranslateXrUi(
         if (xrHostProvider() == null) {
             desktopScreen?.message = "未检测到 keel-xr-ui 宿主"
             desktopRuntime?.invalidate()
+            settingsRuntime?.invalidate()
             return
         }
         xrUiOpenRequested = true
         xrUiWindowClosed = false
-        val settings = settingsProvider()
-        if (!settings.overlayEnabled) {
-            val next = settings.copy(overlayEnabled = true)
-            stageSettings(next)
-            desktopScreen?.updateSettings(next)
-            pendingApplySettings = next
-            pendingApplyTicks = 1
-        }
+        stageOverlayEnabled(true)
         desktopRuntime?.invalidate()
+        settingsRuntime?.invalidate()
+    }
+
+    /** 轮盘「翻译面板」子项：切换翻译面板显隐并持久化到 overlayEnabled。 */
+    fun togglePanelVisible(): Boolean {
+        val show = !isPanelShown
+        if (show) {
+            requestReopenWindow()
+            return true
+        }
+        xrUiOpenRequested = false
+        stageOverlayEnabled(false)
+        desktopRuntime?.invalidate()
+        settingsRuntime?.invalidate()
+        return false
+    }
+
+    /** 轮盘「设置」子项：显示/隐藏独立设置面板窗口（与翻译面板互不干扰）。 */
+    fun toggleSettingsWindow(): Boolean {
+        if (xrHostProvider() == null) {
+            desktopScreen?.message = "未检测到 keel-xr-ui 宿主"
+            desktopRuntime?.invalidate()
+            settingsRuntime?.invalidate()
+            return false
+        }
+        val show = !isSettingsShown
+        settingsWindowDesiredVisible = show
+        if (show) settingsWindowClosed = false
+        desktopRuntime?.invalidate()
+        settingsRuntime?.invalidate()
+        return show
     }
 
     private fun logLoopFailure(label: String, error: Throwable) {
@@ -246,19 +329,22 @@ internal class TranslateXrUi(
         runCatching { applySettings(pending) }
             .onFailure { Log.error("应用翻译设置失败", cause = it) }
         desktopRuntime?.invalidate()
+        settingsRuntime?.invalidate()
     }
 
     private suspend fun uiLoopTick() {
         flushPendingSettings()
         val snapshot = snapshotProvider()
+        // 桌面与 VR 设置面板共用同一页面状态，先刷新页面再提交各宿主帧
+        syncDesktopPage(snapshot)
         // 上游 keel-xr-ui 宿主存在时，字幕窗口改走声明式 UI（KXDL 内容帧）；否则保持旧 overlay surface
         if (xrHostProvider() != null) {
             syncXrUiWindow(snapshot)
+            syncSettingsWindow()
         } else {
             overlaySync(snapshot)
         }
         wheelSync(snapshot.running)
-        syncDesktopPage(snapshot)
     }
 
     private suspend fun handleUiEvent(event: UiEvent) {
@@ -272,7 +358,8 @@ internal class TranslateXrUi(
     }
 
     private fun handleWindowInput(event: WindowInputEvent) {
-        val runtime = xrUiRuntime ?: return
+        val runtime = if (event.key == SETTINGS_WINDOW_KEY) settingsRuntime else xrUiRuntime
+        runtime ?: return
         val surfaceW = runtime.viewportWidth + WindowChromeMetrics.dpiColumnWidth
         val surfaceH = runtime.viewportHeight + WindowChromeMetrics.titleHeight + WindowChromeMetrics.stripHeight
         val x = event.x * surfaceW
@@ -290,12 +377,17 @@ internal class TranslateXrUi(
     }
 
     private fun handleWindowEvent(event: WindowEvent) {
+        if (event.key == SETTINGS_WINDOW_KEY) {
+            handleSettingsWindowEvent(event)
+            return
+        }
         if (event.type == WindowEventType.CLOSED) {
             xrUiWindowReady = false
             xrUiWindowClosed = true
             xrUiOpenRequested = false
             xrUiVisible = null
-            Log.info("翻译字幕窗口已由用户关闭（位置与大小已持久化）")
+            stageOverlayEnabled(false)
+            Log.info("翻译面板已由用户关闭（位置与大小已持久化）")
         } else {
             val runtime = xrUiRuntime
             val width = event.state.logicalSize.widthDp
@@ -306,8 +398,30 @@ internal class TranslateXrUi(
                 runtime.resize(width, height)
                 runtime.invalidate()
             }
-            Log.info("翻译字幕窗口状态：${event.type} visible=${event.state.visible}")
+            Log.info("翻译面板状态：${event.type} visible=${event.state.visible}")
         }
+    }
+
+    private fun handleSettingsWindowEvent(event: WindowEvent) {
+        if (event.type == WindowEventType.CLOSED) {
+            settingsWindowReady = false
+            settingsWindowClosed = true
+            settingsWindowDesiredVisible = false
+            settingsWindowVisible = null
+            settingsSubmittedRevision = -1
+            Log.info("翻译设置窗口已由用户关闭（位置与大小已持久化）")
+            return
+        }
+        val runtime = settingsRuntime
+        val width = event.state.logicalSize.widthDp
+        val height = event.state.logicalSize.heightDp - WindowChromeMetrics.titleHeight
+        if (runtime != null && width > 1f && height > 1f &&
+            (runtime.viewportWidth != width || runtime.viewportHeight != height)
+        ) {
+            runtime.resize(width, height)
+            runtime.invalidate()
+        }
+        Log.info("翻译设置窗口状态：${event.type} visible=${event.state.visible}")
     }
 
     private fun handleDesktopInput(event: DesktopInputEvent) {
@@ -344,47 +458,61 @@ internal class TranslateXrUi(
         }
     }
 
+    /** 翻译面板声明：主题/背景不透明度/只读（隐藏控件并禁用移动缩放）均只由翻译设置控制。 */
+    private fun panelWindowDeclaration(settings: TranslationSettings): WindowDeclaration {
+        val readOnly = settings.panelReadOnly
+        return WindowDeclaration(
+            key = SURFACE_KEY,
+            title = "OVR Translate",
+            background = WindowBackground.OPAQUE,
+            frame = if (readOnly) WindowFrame.NONE else WindowFrame.BASELINE,
+            aspect = WindowAspect.FREE,
+            logicalSizePx = WindowSize(XR_UI_CONTENT_WIDTH, XR_UI_CONTENT_HEIGHT + WindowChromeMetrics.titleHeight),
+            widthMetersAtDpi1 = 1.375f,
+            capabilities = if (readOnly) {
+                WindowCapabilities(
+                    resizable = false,
+                    dpiAdjustable = false,
+                    movable = false,
+                    closable = false,
+                    gizmoEnabled = false,
+                )
+            } else {
+                WindowCapabilities()
+            },
+            ownerPluginId = PLUGIN_ID,
+            themeId = settings.panelThemeId,
+            backgroundOpacity = settings.panelBackgroundOpacity.coerceIn(0f, 1f),
+        )
+    }
+
     /** 把字幕状态同步到 keel-xr-ui 外部窗口：首次注册窗口，内容变化时经 Messenger 提交 KXDL 帧。 */
     private suspend fun syncXrUiWindow(snapshot: TranslationSnapshot) {
         val host = xrHostProvider() ?: return
         val runtime = xrUiRuntime ?: return
         val screen = xrUiScreen ?: return
         if (!xrUiWindowInitialized) {
-            // 启动时不自动弹出字幕悬浮窗，由轮盘/设置入口打开；几何由宿主按 key 持久化恢复
+            // 启动时不自动弹出翻译面板，由轮盘/设置入口打开；几何由宿主按 key 持久化恢复
             xrUiWindowInitialized = true
             xrUiWindowClosed = true
-            Log.info("翻译字幕窗口默认关闭，等待轮盘/设置打开：$SURFACE_KEY")
+            stageOverlayEnabled(false)
+            Log.info("翻译面板默认关闭，等待轮盘/设置打开：$SURFACE_KEY")
         }
         if (!xrUiWindowReady) {
             if (xrUiWindowClosed && !xrUiOpenRequested) return
-            val declaration = WindowDeclaration(
-                key = SURFACE_KEY,
-                title = "OVR Translate",
-                background = WindowBackground.OPAQUE,
-                aspect = WindowAspect.FREE,
-                logicalSizePx = WindowSize(XR_UI_CONTENT_WIDTH, XR_UI_CONTENT_HEIGHT + WindowChromeMetrics.titleHeight),
-                widthMetersAtDpi1 = 1.375f,
-                capabilities = WindowCapabilities(
-                    resizable = true,
-                    dpiAdjustable = true,
-                    movable = true,
-                    closable = true,
-                    gizmoEnabled = true,
-                ),
-                ownerPluginId = PLUGIN_ID,
-            )
+            val declaration = panelWindowDeclaration(settingsProvider())
             val error = try {
                 host.registerWindow(declaration)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.error("注册翻译字幕窗口异常", cause = e)
+                Log.error("注册翻译面板窗口异常", cause = e)
                 e.message ?: "注册 keel-xr-ui 窗口失败"
             }
             if (error.isNotBlank()) {
                 if (!xrUiErrorNoted) {
                     xrUiErrorNoted = true
-                    Log.error("注册翻译字幕窗口到 keel-xr-ui 失败：$error")
+                    Log.error("注册翻译面板到 keel-xr-ui 失败：$error")
                 }
                 return
             }
@@ -393,25 +521,47 @@ internal class TranslateXrUi(
             xrUiOpenRequested = false
             xrUiVisible = null
             xrUiErrorNoted = false
-            Log.info("翻译字幕窗口已注册到 keel-xr-ui：$SURFACE_KEY")
+            lastPanelDeclaration = declaration
+            Log.info("翻译面板已注册到 keel-xr-ui：$SURFACE_KEY")
         }
-        val visible = settingsProvider().overlayEnabled
+        val settings = settingsProvider()
+        val declaration = panelWindowDeclaration(settings)
+        if (lastPanelDeclaration != declaration) {
+            val error = try {
+                host.updateWindow(declaration)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.error("更新翻译面板窗口声明异常", cause = e)
+                e.message ?: "更新 keel-xr-ui 窗口失败"
+            }
+            if (error.isBlank()) {
+                lastPanelDeclaration = declaration
+            } else if (!xrUiErrorNoted) {
+                xrUiErrorNoted = true
+                Log.error("更新翻译面板窗口声明失败：$error")
+            }
+        }
+        val visible = settings.overlayEnabled
         if (xrUiVisible != visible) {
             val error = try {
                 host.setWindowVisible(SURFACE_KEY, visible)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.error("切换翻译字幕窗口显隐异常", cause = e)
-                e.message ?: "切换翻译字幕窗口显隐失败"
+                Log.error("切换翻译面板显隐异常", cause = e)
+                e.message ?: "切换翻译面板显隐失败"
             }
             if (error.isBlank()) {
                 xrUiVisible = visible
             } else if (!xrUiErrorNoted) {
                 xrUiErrorNoted = true
-                Log.error("切换翻译字幕窗口显隐失败：$error")
+                Log.error("切换翻译面板显隐失败：$error")
             }
         }
+        val panelTheme = translatePanelTheme(settings.panelThemeId, settings.panelBackgroundOpacity)
+        val themeChanged = runtime.theme.colors != panelTheme.colors
+        if (themeChanged) runtime.setTheme(panelTheme.colors)
         val scalars = scalarsProvider(snapshot)
         val changed = screen.update(
             status = scalars["status"].orEmpty(),
@@ -424,7 +574,7 @@ internal class TranslateXrUi(
             hasPrevious = scalars["previous"].isNullOrBlank().not(),
             hasError = scalars["error"].isNullOrBlank().not(),
         )
-        if (!changed) return
+        if (!changed && !themeChanged) return
         runtime.invalidate()
         val bytes = DisplayListCodec.encode(runtime.displayList())
         xrUiFrameRevision += 1
@@ -443,13 +593,115 @@ internal class TranslateXrUi(
                     payload = frame,
                 ),
             )
-        }.onFailure { Log.error("提交翻译字幕内容帧失败", cause = it) }
+        }.onFailure { Log.error("提交翻译面板内容帧失败", cause = it) }
+    }
+
+    /** 独立翻译设置面板窗口：按需注册、显示/隐藏，并提交设置页面的 KXDL 帧。 */
+    private suspend fun syncSettingsWindow() {
+        val host = xrHostProvider() ?: return
+        val runtime = settingsRuntime ?: return
+        if (!settingsWindowInitialized) {
+            settingsWindowInitialized = true
+            settingsWindowClosed = true
+            settingsWindowDesiredVisible = false
+            settingsWindowVisible = null
+            settingsSubmittedRevision = -1
+            Log.info("翻译设置窗口默认关闭，等待轮盘打开：$SETTINGS_WINDOW_KEY")
+        }
+        if (!settingsWindowReady) {
+            if (!settingsWindowDesiredVisible) return
+            val declaration = WindowDeclaration(
+                key = SETTINGS_WINDOW_KEY,
+                title = "翻译设置",
+                background = WindowBackground.OPAQUE,
+                aspect = WindowAspect.FREE,
+                logicalSizePx = WindowSize(
+                    XR_SETTINGS_CONTENT_WIDTH,
+                    XR_SETTINGS_CONTENT_HEIGHT + WindowChromeMetrics.titleHeight,
+                ),
+                widthMetersAtDpi1 = 1.4375f,
+                capabilities = WindowCapabilities(),
+                ownerPluginId = PLUGIN_ID,
+            )
+            val error = try {
+                host.registerWindow(declaration)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.error("注册翻译设置窗口异常", cause = e)
+                e.message ?: "注册 keel-xr-ui 窗口失败"
+            }
+            if (error.isNotBlank()) {
+                if (!settingsWindowErrorNoted) {
+                    settingsWindowErrorNoted = true
+                    Log.error("注册翻译设置窗口到 keel-xr-ui 失败：$error")
+                }
+                return
+            }
+            settingsWindowReady = true
+            settingsWindowClosed = false
+            settingsWindowVisible = null
+            settingsWindowErrorNoted = false
+            settingsSubmittedRevision = -1
+            Log.info("翻译设置窗口已注册到 keel-xr-ui：$SETTINGS_WINDOW_KEY")
+        }
+        if (settingsWindowVisible != settingsWindowDesiredVisible) {
+            val error = try {
+                host.setWindowVisible(SETTINGS_WINDOW_KEY, settingsWindowDesiredVisible)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.error("切换翻译设置窗口显隐异常", cause = e)
+                e.message ?: "切换翻译设置窗口显隐失败"
+            }
+            if (error.isBlank()) {
+                settingsWindowVisible = settingsWindowDesiredVisible
+            } else if (!settingsWindowErrorNoted) {
+                settingsWindowErrorNoted = true
+                Log.error("切换翻译设置窗口显隐失败：$error")
+            }
+        }
+        submitSettingsFrameIfChanged(runtime)
+    }
+
+    private fun submitSettingsFrameIfChanged(runtime: UiRuntime) {
+        val list = runtime.displayList()
+        if (runtime.revision == settingsSubmittedRevision) return
+        settingsFrameRevision += 1
+        val frame = XrHostProtocol.encodeWindowFrame(
+            WindowFramePayload(
+                key = SETTINGS_WINDOW_KEY,
+                revision = settingsFrameRevision,
+                displayList = DisplayListCodec.encode(list),
+            ),
+        )
+        val posted = runCatching {
+            ctx.server.messenger.post(
+                Message(
+                    target = XrHostProtocol.HOST_PLUGIN_ID,
+                    channel = XrHostProtocol.CHANNEL_WINDOW_FRAME,
+                    payload = frame,
+                ),
+            )
+            true
+        }.getOrElse {
+            Log.error("提交翻译设置窗口帧失败", cause = it)
+            false
+        }
+        if (posted) settingsSubmittedRevision = runtime.revision
     }
 
     /** 把翻译页面同步到桌面主面板宿主：登记页面、刷新快照/设置，内容变化时提交 KXDL 帧。 */
     private suspend fun syncDesktopPage(snapshot: TranslationSnapshot) {
         val runtime = desktopRuntime ?: return
         val screen = desktopScreen ?: return
+        var dirty = false
+        if (screen.updateSnapshot(snapshot)) dirty = true
+        if (screen.updateSettings(settingsProvider())) dirty = true
+        if (dirty) {
+            runtime.invalidate()
+            settingsRuntime?.invalidate()
+        }
         if (desktopHost == null && desktopLookupAttempts < MAX_DESKTOP_LOOKUPS) {
             if (desktopLookupTicks <= 0) {
                 desktopLookupTicks = DESKTOP_LOOKUP_INTERVAL_TICKS
@@ -464,9 +716,6 @@ internal class TranslateXrUi(
             }
         }
         val host = desktopHost ?: return
-        var dirty = false
-        if (screen.updateSnapshot(snapshot)) dirty = true
-        if (screen.updateSettings(settingsProvider())) dirty = true
         if (!desktopRegistered) {
             val error = runCatching {
                 host.registerDesktopPage(
@@ -490,7 +739,6 @@ internal class TranslateXrUi(
             desktopErrorNoted = false
             Log.info("翻译桌面页面已注册：$DESKTOP_PAGE_KEY")
         }
-        if (dirty) runtime.invalidate()
         submitDesktopFrameIfChanged(runtime)
     }
 
@@ -523,6 +771,7 @@ internal class TranslateXrUi(
 
     companion object {
         const val SURFACE_KEY = "vrc-translate.main"
+        const val SETTINGS_WINDOW_KEY = "vrc-translate.settings"
         const val DESKTOP_PAGE_KEY = "vrc-translate.main"
         private const val PLUGIN_ID = "vrc-translate"
         private const val DESKTOP_DEFAULT_WIDTH = 1280f
@@ -530,8 +779,11 @@ internal class TranslateXrUi(
         private const val UI_LOOP_INTERVAL_MS = 150L
         private const val DESKTOP_LOOKUP_INTERVAL_TICKS = 10
         private const val MAX_DESKTOP_LOOKUPS = 40
-        // keel-xr-ui 窗口：逻辑卡片 1024×(478+标题栏 34)，内容区为 1024×478
+        // keel-xr-ui 翻译面板窗口：逻辑卡片 1024×(478+标题栏 34)，内容区为 1024×478
         private const val XR_UI_CONTENT_WIDTH = 1024f
         private const val XR_UI_CONTENT_HEIGHT = 478f
+        // keel-xr-ui 翻译设置窗口：内容区 1024×640
+        private const val XR_SETTINGS_CONTENT_WIDTH = 1024f
+        private const val XR_SETTINGS_CONTENT_HEIGHT = 640f
     }
 }

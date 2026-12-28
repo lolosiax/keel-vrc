@@ -69,16 +69,21 @@ internal class EngineHost(private val ctx: PluginContext) {
             ?: throw IllegalStateException("加载 ovrt_engine.dll 失败（$native）")
         engineApi.ensureDirectory(segmentDir)
         engineApi.ensureDirectory(whisperDataDir)
-        val engineCode = engineApi.start(settings, nativeDir, whisperDir, modelPath, segmentDir)
-        if (engineCode != 0) {
-            val message = engineApi.lastError()
-            Log.error("翻译原生引擎启动失败 code=$engineCode message=$message")
-            engineApi.close()
-            throw IllegalStateException("原生引擎启动失败 code=$engineCode message=$message")
-        }
         engine = engineApi
-        Log.info("原生引擎已启动：segment=$segmentDir model=$modelPath")
-        ensureModel(whisperDataDir, modelFile)
+        if (settings.engineEnabled) {
+            val engineCode = engineApi.start(settings, nativeDir, whisperDir, modelPath, segmentDir)
+            if (engineCode != 0) {
+                val message = engineApi.lastError()
+                Log.error("翻译原生引擎启动失败 code=$engineCode message=$message")
+                engine = null
+                engineApi.close()
+                throw IllegalStateException("原生引擎启动失败 code=$engineCode message=$message")
+            }
+            Log.info("原生引擎已启动：segment=$segmentDir model=$modelPath")
+            ensureModel(whisperDataDir, modelFile)
+        } else {
+            Log.info("翻译引擎保持关闭（上次设置已关闭），等待手动启动")
+        }
     }
 
     fun isRunning(): Boolean = engine?.isRunning() == true
@@ -94,6 +99,10 @@ internal class EngineHost(private val ctx: PluginContext) {
             return "启动引擎失败：$error"
         }
         api.setNote("")
+        persistEngineEnabled(true)
+        val whisperDataDir = "${ctx.dataDir}\\whisper"
+        val modelFile = settings.whisperModelFile.ifBlank { "ggml-base.bin" }
+        ensureModel(whisperDataDir, modelFile)
         Log.info("引擎已重新启动")
         return ""
     }
@@ -102,7 +111,24 @@ internal class EngineHost(private val ctx: PluginContext) {
         val api = engine ?: return
         api.stop()
         api.setNote("引擎已停止")
+        persistEngineEnabled(false)
         Log.info("OVR Translate 引擎已停止")
+    }
+
+    /** 持久化引擎启停设置，使下次启动按上次状态自动开启或保持关闭。 */
+    private fun persistEngineEnabled(enabled: Boolean) {
+        if (settings.engineEnabled == enabled) return
+        settings = settings.copy(engineEnabled = enabled)
+        writeSettings()
+    }
+
+    private fun writeSettings() {
+        runCatching {
+            ctx.config.write(TranslationSettings.serializer(), settings, "translate")
+            ctx.config.save()
+        }.onFailure {
+            Log.error("保存翻译设置失败", cause = it)
+        }
     }
 
     fun shutdown() {
@@ -124,13 +150,9 @@ internal class EngineHost(private val ctx: PluginContext) {
 
     /** 持久化设置并热更新引擎配置；模型文件变化时重新触发下载。 */
     fun applySettings(next: TranslationSettings) {
-        settings = next
-        runCatching {
-            ctx.config.write(TranslationSettings.serializer(), settings, "translate")
-            ctx.config.save()
-        }.onFailure {
-            Log.error("保存翻译设置失败", cause = it)
-        }
+        // 引擎启停由宿主维护，避免界面暂存设置时把最新启停状态回滚成旧值
+        settings = next.copy(engineEnabled = settings.engineEnabled)
+        writeSettings()
 
         val whisperDataDir = "${ctx.dataDir}\\whisper"
         val modelFile = settings.whisperModelFile.ifBlank { "ggml-base.bin" }

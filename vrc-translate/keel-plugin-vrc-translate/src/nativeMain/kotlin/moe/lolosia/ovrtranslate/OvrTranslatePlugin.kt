@@ -97,7 +97,8 @@ class OvrTranslatePlugin : Plugin {
             settingsProvider = { host.settings },
             panelProvider = { panel },
             xrHostProvider = { xrUiHost },
-            windowClosedProvider = { xrUi?.isWindowClosed ?: false },
+            panelShownProvider = { xrUi?.isPanelShown ?: false },
+            settingsShownProvider = { xrUi?.isSettingsShown ?: false },
         )
         wheel = wheelService
         val overlayService = TranslateOverlay()
@@ -159,7 +160,9 @@ class OvrTranslatePlugin : Plugin {
         if (currentXrUiHost != null) {
             CoroutineScope(Dispatchers.Default).launch {
                 runCatching { currentXrUiHost.unregisterWindow(SURFACE_KEY) }
-                    .onFailure { Log.warn("注销翻译字幕窗口失败：${it.message}") }
+                    .onFailure { Log.warn("注销翻译面板窗口失败：${it.message}") }
+                runCatching { currentXrUiHost.unregisterWindow(SETTINGS_WINDOW_KEY) }
+                    .onFailure { Log.warn("注销翻译设置窗口失败：${it.message}") }
                 runCatching { currentXrUiHost.removeWheelDeclaration(PLUGIN_ID) }
                     .onFailure { Log.warn("移除翻译轮盘声明失败：${it.message}") }
             }
@@ -182,7 +185,7 @@ class OvrTranslatePlugin : Plugin {
     override fun onMessage(message: Message): ByteArray? {
         if (message.channel == XrHostProtocol.CHANNEL_WINDOW_EVENT) {
             val event = XrHostProtocol.decodeWindowEvent(message.payload) ?: return ByteArray(0)
-            if (event.key == SURFACE_KEY) xrUi?.postWindow(event)
+            if (event.key == SURFACE_KEY || event.key == SETTINGS_WINDOW_KEY) xrUi?.postWindow(event)
             return ByteArray(0)
         }
         if (message.channel == DesktopHostProtocol.CHANNEL_DESKTOP_INPUT) {
@@ -197,7 +200,7 @@ class OvrTranslatePlugin : Plugin {
         }
         if (message.channel == XrHostProtocol.CHANNEL_WINDOW_INPUT) {
             val event = XrHostProtocol.decodeWindowInputEvent(message.payload)
-            if (event != null && event.key == SURFACE_KEY) {
+            if (event != null && (event.key == SURFACE_KEY || event.key == SETTINGS_WINDOW_KEY)) {
                 xrUi?.postWindowInput(event)
             }
             return ByteArray(0)
@@ -211,7 +214,11 @@ class OvrTranslatePlugin : Plugin {
                         xrUi?.postAction(ACTION_WHEEL_TOGGLE)
                     event.action == "cycle-remote" -> xrUi?.postAction(ACTION_WHEEL_REMOTE)
                     event.action == "cycle-output" -> xrUi?.postAction(ACTION_WHEEL_OUTPUT)
-                    event.action == "open-window" -> xrUi?.postAction(ACTION_OPEN_WINDOW)
+                    event.action == "toggle-panel" || event.slotId == TranslateWheel.PANEL_SLOT_ID ->
+                        xrUi?.postAction(ACTION_TOGGLE_PANEL)
+                    event.action == "toggle-settings" || event.slotId == TranslateWheel.SETTINGS_SLOT_ID ->
+                        xrUi?.postAction(ACTION_TOGGLE_SETTINGS)
+                    event.action == "open-window" -> xrUi?.postAction(ACTION_TOGGLE_SETTINGS)
                 }
             }
             return ByteArray(0)
@@ -224,6 +231,8 @@ class OvrTranslatePlugin : Plugin {
                 WHEEL_KEY, "vrc-translate.open" -> xrUi?.postAction(ACTION_WHEEL_TOGGLE)
                 "vrc-translate.remote-language" -> xrUi?.postAction(ACTION_WHEEL_REMOTE)
                 "vrc-translate.output-language" -> xrUi?.postAction(ACTION_WHEEL_OUTPUT)
+                TranslateWheel.PANEL_SLOT_ID -> xrUi?.postAction(ACTION_TOGGLE_PANEL)
+                TranslateWheel.SETTINGS_SLOT_ID -> xrUi?.postAction(ACTION_TOGGLE_SETTINGS)
             }
             return ByteArray(0)
         }
@@ -293,11 +302,13 @@ class OvrTranslatePlugin : Plugin {
 
     companion object {
         const val SURFACE_KEY = "vrc-translate.main"
+        const val SETTINGS_WINDOW_KEY = "vrc-translate.settings"
         private const val DESKTOP_PAGE_KEY = "vrc-translate.main"
         private const val PLUGIN_ID = "vrc-translate"
         private const val WHEEL_EVENT_CHANNEL = "vrc-panel/wheel-event"
         private const val WHEEL_KEY = "vrc-translate.toggle"
-        private const val ACTION_OPEN_WINDOW = "open-window"
+        private const val ACTION_TOGGLE_PANEL = "toggle-panel"
+        private const val ACTION_TOGGLE_SETTINGS = "toggle-settings"
         private const val ACTION_WHEEL_TOGGLE = "wheel-toggle"
         private const val ACTION_WHEEL_REMOTE = "wheel-remote"
         private const val ACTION_WHEEL_OUTPUT = "wheel-output"
