@@ -93,7 +93,7 @@ keel-vrc/
   - `VrcftSettings`：`enabled`。
   - `VrcftSnapshot`：`enabled`、`panelAvailable`、`avatarId`、`status`、`lastError`、`provisioning`、`provisioningMessage`、`provisioningProgress`（-1 未知，0..100）、`dotnetRuntime`（运行时描述）、`runtimeRunning`、`runtimePid`、`listening`、`listenPort`（实际分配端口）、`packetsReceived`、`lastPacketAgeMs`（-1 表示从未收到）、`parameterCount`、`parametersReceived`、`parametersForwarded`、`recentParameters`（最近 12 条 `名称=值` 摘要）、`parameters`（`List<VrcftParameterValue>`，按名称排序的全部参数当前值）、`logs`（插件事件 + 宿主日志尾部）、`modules`（`List<VrcftModuleStatus>`，来自 `host-status.json`）、`hostStatusReady`、`trackingActive`、`eyeTrackingActive`、`faceTrackingActive`、`moduleImages`（模块名 → base64 PNG，来自宿主导出的 `StaticImages`，按文件大小变化或每 30 秒重新读取）、`registry`（`VrcftRegistryState`，官方模块库列表/加载/错误/消息）。
   - 宿主结构化状态模型：`VrcftHostStatus`（pid、updatedAt、eyeStatus/expressionStatus、eyeTrackingActive/faceTrackingActive/trackingActive、modules）与 `VrcftModuleStatus`（name、active、usingEye、usingExpression）。
-- 跨插件输入契约来自 `vrc-panel-api`：`VrcPanelOscKind`、`VrcPanelOscMessage`（`moe.lolosia.vrcpanel.api`）与镜像类型 `moe.lolosia.vrcpanel.plugin.VrcPanelPlugin`；不要在本插件重复定义，也不要在源码里复制其镜像。
+- 跨插件输入契约来自 `vrc-panel-api`：`VrcPanelOscKind`、`VrcPanelOscMessage`（`moe.lolosia.vrcpanel.api`）与镜像类型 `moe.lolosia.vrcpanel.VrcPanelPlugin`；不要在本插件重复定义，也不要在源码里复制其镜像。
 - 高频 OSC 原始包协议：`Message.target = "vrc-panel"`、`channel = "vrc-panel/osc-relay-v1"`，载荷为连续 `[4 字节小端长度][原始 OSC 包]`；编码见 `VrcftOscRelayFrame`，接收解码与发送见 vrc-panel 的 `VrcPanelOscRelay` / `OscService.sendRawPackets`，两侧改动必须同步。
 - 上游 VRCFT 输出的 `/avatar/parameters/` 地址按原样转发（直通）；参数重映射由 VRCFT 自身按其模型参数表完成，本插件不复制表达式映射表。
 - 修改 `@UiApi` / DTO 时，同步更新 `ui/` 适配器、插件 service、本文档与 `doc/项目记忆.md`。
