@@ -502,6 +502,19 @@ internal class VrcPanelXrUi(
             WindowInputType.KEY_BACKSPACE -> runtime.onKeyBackspace()
             WindowInputType.KEY_ENTER -> runtime.onKeyEnter()
             WindowInputType.KEY_CLOSE -> runtime.onKeyClose()
+            WindowInputType.TEXT_INPUT -> runtime.insertText(event.text)
+            WindowInputType.KEY_DELETE -> runtime.onKeyDelete()
+            WindowInputType.KEY_TAB -> runtime.focusNextTextField()
+            WindowInputType.KEY_ESCAPE -> runtime.onKeyEscape()
+            WindowInputType.CARET_LEFT -> runtime.moveCaret(-1)
+            WindowInputType.CARET_RIGHT -> runtime.moveCaret(1)
+            WindowInputType.CARET_UP -> runtime.moveCaretVertical(-1)
+            WindowInputType.CARET_DOWN -> runtime.moveCaretVertical(1)
+            WindowInputType.KEY_HOME -> runtime.onKeyHome()
+            WindowInputType.KEY_END -> runtime.onKeyEnd()
+            WindowInputType.IME_COMPOSITION -> runtime.setImeComposition(event.text, event.codepoint)
+            WindowInputType.IME_CLEAR_COMPOSITION -> runtime.clearImeComposition()
+            WindowInputType.IME_COMMIT_TEXT -> runtime.commitImeText(event.text)
         }
     }
 
@@ -544,6 +557,13 @@ internal class VrcPanelXrUi(
             DesktopInputType.KEY_BACKSPACE -> runtime.onKeyBackspace()
             DesktopInputType.KEY_ENTER -> runtime.onKeyEnter()
             DesktopInputType.KEY_ESCAPE -> runtime.onKeyEscape()
+            DesktopInputType.KEY_DELETE -> runtime.onKeyDelete()
+            DesktopInputType.KEY_LEFT -> runtime.moveCaret(-1)
+            DesktopInputType.KEY_RIGHT -> runtime.moveCaret(1)
+            DesktopInputType.KEY_UP -> runtime.moveCaretVertical(-1)
+            DesktopInputType.KEY_DOWN -> runtime.moveCaretVertical(1)
+            DesktopInputType.KEY_HOME -> runtime.onKeyHome()
+            DesktopInputType.KEY_END -> runtime.onKeyEnd()
             DesktopInputType.FOCUS, DesktopInputType.BLUR, DesktopInputType.FILE_DROP -> Unit
         }
     }

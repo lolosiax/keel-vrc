@@ -55,6 +55,10 @@ keel {
             rootProject.file("vrc-vrcft/keel-plugin-vrc-vrcft/build/keel/keel-plugin-vrc-vrcft-0.1.0.keel")
                 .absolutePath,
         )
+        runPluginFile(
+            rootProject.file("vrc-vrcls/keel-plugin-vrc-vrcls/build/keel/keel-plugin-vrc-vrcls-0.1.0.keel")
+                .absolutePath,
+        )
         // 联调新声明式 UI / 系统轮盘：-Pkeel.run.xrUi=true 时从 mavenLocal 加载 keel-xr-ui 宿主插件
         if (providers.gradleProperty("keel.run.xrUi").orNull == "true") {
             runPlugin("moe.lolosia.keel.plugins:keel-plugin-xr-ui:${libs.versions.keel.get()}@keel")
@@ -137,4 +141,5 @@ tasks.matching { it.name == "keelPrepareRun" }.configureEach {
     dependsOn(rootProject.tasks.named("keelXrOvrMockPackage"))
     dependsOn(":vrc-translate:keel-plugin-vrc-translate:keelPackage")
     dependsOn(":vrc-vrcft:keel-plugin-vrc-vrcft:keelPackage")
+    dependsOn(":vrc-vrcls:keel-plugin-vrc-vrcls:keelPackage")
 }

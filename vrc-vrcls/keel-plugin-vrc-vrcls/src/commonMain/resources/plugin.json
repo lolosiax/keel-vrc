@@ -1,0 +1,16 @@
+{
+  "id": "vrc-vrcls",
+  "name": "VRCLS",
+  "logTag": "VRCLS",
+  "color": "#4F8CFF",
+  "version": "0.1.0",
+  "abiVersion": 1,
+  "entry": "keel_plugin_worker_main",
+  "lib": {
+    "mingwX64": "lib/mingwX64/keel_plugin_vrc_vrcls.dll"
+  },
+  "resources": "resources/",
+  "requires": ["vrc-panel"],
+  "authors": ["lolosia"],
+  "description": "VoiceLinkVR（VRCLS）迁移插件：文本翻译、账号额度查询与 VRChat 聊天框输出"
+}

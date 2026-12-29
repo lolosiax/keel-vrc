@@ -57,5 +57,9 @@ include(":vrc-translate:ui")
 include(":vrc-translate:native")
 include(":vrc-translate:keel-plugin-vrc-translate")
 
+// vrc-vrcls：VoiceLinkVR（VRCLS）实时字幕翻译迁移（文本翻译 + 账号额度 + VRChat 聊天框）
+include(":vrc-vrcls:core")
+include(":vrc-vrcls:keel-plugin-vrc-vrcls")
+
 // 开发调试用 ovr-mock-plugin 已迁至 sibling 仓库 ../keel-xr（可用 -Pkeel.xr.dir=<path> 覆盖）；
 // keelPrepareRun 会自动构建并加载其 .keel，不进入本仓发行包。
