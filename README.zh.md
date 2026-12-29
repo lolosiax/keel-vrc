@@ -25,9 +25,9 @@
 | 图标 | 目录 | 插件 id | 说明 |
 | --- | --- | --- | --- |
 | <img src="assets/icons/vrc-panel.svg" width="28" alt="vrc-panel" /> | `vrc-panel/` | `vrc-panel` | SteamVR 悬浮面板与通用悬浮 UI 宿主：VRChat 好友位置、OSC 换装预设、系统轮盘槽位、OSC 路由表、OpenVR overlay surface；通过 `@PublicApi` 发布契约工件 `vrc-panel-api` |
-| <img src="assets/icons/vrc-vrcft.svg" width="28" alt="vrc-vrcft" /> | `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 扩展插件：薄 C# 无头宿主加载官方 VRCFaceTracking.Core，做表情追踪与 OSC 转发（自动下载 .NET 10 运行时、分配端口、崩溃退避），面板提供官方模块库与模块图片 |
+| <img src="assets/icons/vrc-vrcft.svg" width="28" alt="vrc-vrcft" /> | `vrc-vrcft/` | `vrc-vrcft` | `vrc-panel` 扩展插件：薄 C# 无头宿主加载官方 [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking) Core，做表情追踪与 OSC 转发（自动下载 .NET 10 运行时、分配端口、崩溃退避），面板提供官方模块库与模块图片 |
 | <img src="assets/icons/vrc-translate.svg" width="28" alt="vrc-translate" /> | `vrc-translate/` | `vrc-translate` | 强依赖 `vrc-panel` 的实时翻译：系统音频 / 麦克风 ASR + DeepSeek 翻译，字幕经 keel-xr-ui 悬浮窗展示，聊天框经 vrc-panel OSC 通道输出 |
-| <img src="assets/icons/vrc-vrcls.svg" width="28" alt="vrc-vrcls" /> | `vrc-vrcls/` | `vrc-vrcls` | VoiceLinkVR（VRCLS）迁移插件：文本翻译（最多 3 个目标语言）、账号 / 访客试用、额度与用量明细、翻译记录、VRChat 聊天框输出；强依赖 `vrc-panel` |
+| <img src="assets/icons/vrc-vrcls.svg" width="28" alt="vrc-vrcls" /> | `vrc-vrcls/` | `vrc-vrcls` | [VoiceLinkVR（VRCLS）](https://github.com/VoiceLinkVR/VRCLS) 迁移插件：文本翻译（最多 3 个目标语言）、账号 / 访客试用、额度与用量明细、翻译记录、VRChat 聊天框输出；强依赖 `vrc-panel` |
 
 > 开发调试用 `ovr-mock-plugin`、声明式 UI 宿主 `keel-plugin-xr-ui` 与桌面主面板宿主 `keel-plugin-xr-desktop` 位于 sibling 仓库 [keel-xr](../keel-xr)，不进入本仓的插件包内容。
 
