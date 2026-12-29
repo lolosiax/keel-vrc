@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="keel-vrc">
+  <defs>
+    <linearGradient id="bg" x1="14" y1="14" x2="242" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7F52FF"/>
+      <stop offset="0.5" stop-color="#B125EA"/>
+      <stop offset="1" stop-color="#E44857"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- 正视角长方形圆角气泡 + 右下朝右尾巴 -->
+    <path id="bubbleBody" d="M -68 -6
+      C -68 -22 -56 -34 -40 -34
+      H 40 C 56 -34 68 -22 68 -6
+      V 12 C 68 26 63 37 55 44
+      L 60 64 Q 61 73 52 69 L 22 47
+      H -40 C -57 47 -68 34 -68 16 Z"/>
+
+    <!-- 两条大曲线猫耳：保持原耳形不变，仅整体竖直下移 26 单位，耳根沉入气泡上缘 -->
+    <path id="earPair" d="M -65 -18 C -67 -32 -67 -50 -63 -62 Q -59 -72 -50 -68 C -38 -64 -24 -58 -14 -48 C -10 -40 -8 -30 -6 -18 Z
+      M 65 -18 C 67 -32 67 -50 63 -62 Q 59 -72 50 -68 C 38 -64 24 -58 14 -48 C 10 -40 8 -30 6 -18 Z"/>
+
+    <!-- 并集遮罩：挖掉气泡与猫耳内部，只让两者合并后的外轮廓保留 -->
+    <mask id="unionMask" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="#FFFFFF"/>
+      <g fill="#000000">
+        <use href="#bubbleBody" transform="translate(128 130)"/>
+        <use href="#earPair" transform="translate(128 130)"/>
+      </g>
+    </mask>
+  </defs>
+
+  <rect x="14" y="14" width="228" height="228" rx="58" fill="url(#bg)"/>
+  <rect x="14" y="14" width="228" height="228" rx="58" fill="url(#sheen)"/>
+  <rect x="14.75" y="14.75" width="226.5" height="226.5" rx="57.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.5"/>
+
+  <!-- 主气泡与猫耳：合并为单一外轮廓描边，无填充，遮挡处不露线 -->
+  <g mask="url(#unionMask)" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <use href="#bubbleBody" transform="translate(128 130)"/>
+    <use href="#earPair" transform="translate(128 130)"/>
+  </g>
+
+  <!-- 沿气泡原边线中心叠一根细线：在耳根遮挡处露出，轻微区分耳朵与气泡 -->
+  <use href="#bubbleBody" transform="translate(128 130)"
+       fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-opacity="0.85" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
