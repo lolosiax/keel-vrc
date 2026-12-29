@@ -10,7 +10,7 @@ An extensible plugin platform that turns overlay panels, real-time translation, 
 
 [中文](README.zh.md) · English
 
-[Plugins](#plugins) · [Features](#core-features) · [Requirements](#requirements) · [Build & Run](#build--run) · [Third-party & Security](#third-party--security) · [Documentation](#documentation)
+[Plugins](#plugins) · [Preview](#preview) · [Features](#core-features) · [Requirements](#requirements) · [Build & Run](#build--run) · [Third-party & Security](#third-party--security) · [Documentation](#documentation)
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Kotlin/Native](https://img.shields.io/badge/Kotlin%2FNative-mingwX64-7F52FF)](https://kotlinlang.org/docs/native-overview.html)
@@ -19,6 +19,15 @@ An extensible plugin platform that turns overlay panels, real-time translation, 
 [![License](https://img.shields.io/badge/License-MIT-3DA639)](LICENSE)
 
 </div>
+
+## Preview
+
+> Real-device Pico VR screenshots: `vrc-vrcls` overlay window with the `keel-xr-ui` virtual keyboard and system IME, and `vrc-translate` + `vrc-vrcft` overlay windows shown side by side.
+
+| VRCLS with virtual keyboard & IME | OVR Translate + VRCFaceTracking overlays |
+| --- | --- |
+| ![VRCLS with virtual keyboard & IME](assets/screenshots/vrcls-keyboard-ime.jpg) | ![OVR Translate + VRCFaceTracking overlays](assets/screenshots/vr-multi-window.jpg) |
+| `vrc-vrcls` main window with the virtual keyboard and Chinese IME candidates | `vrc-translate` and `vrc-vrcft` overlay windows rendered together in VR |
 
 ## Plugins
 

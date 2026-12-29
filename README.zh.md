@@ -10,7 +10,7 @@
 
 中文 · [English](README.md)
 
-[插件](#插件) · [特性](#核心特性) · [环境要求](#环境要求) · [构建与运行](#构建与运行) · [第三方与安全](#第三方与安全) · [文档](#文档)
+[插件](#插件) · [截图](#截图) · [特性](#核心特性) · [环境要求](#环境要求) · [构建与运行](#构建与运行) · [第三方与安全](#第三方与安全) · [文档](#文档)
 
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Kotlin/Native](https://img.shields.io/badge/Kotlin%2FNative-mingwX64-7F52FF)](https://kotlinlang.org/docs/native-overview.html)
@@ -19,6 +19,15 @@
 [![License](https://img.shields.io/badge/License-MIT-3DA639)](LICENSE)
 
 </div>
+
+## 截图
+
+> 真机 Pico VR 截屏：`vrc-vrcls` 悬浮窗配合 `keel-xr-ui` 虚拟键盘与系统输入法，以及 `vrc-translate` 与 `vrc-vrcft` 悬浮窗并排显示。
+
+| VRCLS 与虚拟键盘 IME | OVR Translate + VRCFaceTracking 悬浮窗 |
+| --- | --- |
+| ![VRCLS 与虚拟键盘 IME](assets/screenshots/vrcls-keyboard-ime.jpg) | ![OVR Translate + VRCFaceTracking 悬浮窗](assets/screenshots/vr-multi-window.jpg) |
+| `vrc-vrcls` 主窗口与虚拟键盘、中文输入法候选 | `vrc-translate` 与 `vrc-vrcft` 悬浮窗在 VR 中同时显示 |
 
 ## 插件
 
